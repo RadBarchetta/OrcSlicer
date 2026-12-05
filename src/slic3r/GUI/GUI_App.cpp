@@ -186,6 +186,7 @@
 #include "libslic3r/Thread.hpp"
 #include "libslic3r/miniz_extension.hpp"
 #include "slic3r/plugin/PluginManager.hpp"
+#include "slic3r/plugin/pluginTypes/pages/PagesPluginCapability.hpp"
 #include "slic3r/plugin/host/PluginHostUi.hpp"
 #include "slic3r/plugin/PythonInterpreter.hpp"
 
@@ -313,6 +314,10 @@ typedef BOOL (WINAPI *LPFN_ISWOW64PROCESS2)(
 
 #ifdef __WXGTK__
 #include "LinuxDisplayBackend.hpp"
+#endif
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+#include <locale.h>
 #endif
 
 // Needed for forcing menu icons back under gtk2 and gtk3
@@ -485,10 +490,10 @@ public:
         m_progress_bg_color = StateColor::darkModeColorFor(wxColour("#DFDFDF"));
         m_progress_fg_color = StateColor::darkModeColorFor(wxColour("#009688"));
         m_progress_h = FromDIP(6);
-        bool dark_mode = m_fg_color != wxColour("#6B6A6A");
-        wxSize sz  = m_window->GetClientSize();
+        const wxSize sz = m_window->GetClientSize();
         BitmapCache bmp_cache;
-        m_logo_bmp = *bmp_cache.load_svg(dark_mode ? "splash_logo_dark" : "splash_logo", sz.GetWidth(), sz.GetHeight());
+        if (const auto* logo = bmp_cache.load_png("OrcSlicer_splash", 0, sz.GetHeight() * 64 / 100))
+            m_logo_bmp = *logo;
 
         m_window->Bind(wxEVT_PAINT, &SplashScreen::OnPaint, this);
         m_window->Refresh();
@@ -503,7 +508,8 @@ public:
         dc.SetBackground(wxBrush(m_bg_color));
         dc.Clear();
         if (m_logo_bmp.IsOk())
-            dc.DrawBitmap(m_logo_bmp, 0, 0, true);
+            dc.DrawBitmap(m_logo_bmp, (c_sz.GetWidth() - m_logo_bmp.GetWidth()) / 2,
+                          c_sz.GetHeight() * 4 / 100, true);
 
         wxRect rc = wxRect(0, 0, c_sz.GetWidth(), 0);
         dc.SetTextForeground(m_fg_color);
@@ -2349,12 +2355,14 @@ void GUI_App::init_networking_callbacks()
                 if (provider != this->get_printer_cloud_provider()) {
                     return;
                 }
-                m_agent->set_user_selected_machine(m_agent->get_user_selected_machine());
+                if (m_device_manager)
+                    m_device_manager->reselect_cloud_machine();
                 if (this->is_enable_multi_machine()) {
                     auto evt = new wxCommandEvent(EVT_UPDATE_MACHINE_LIST);
                     wxQueueEvent(this, evt);
                 }
-                m_agent->set_user_selected_machine(m_agent->get_user_selected_machine());
+                if (m_device_manager)
+                    m_device_manager->reselect_cloud_machine();
                 if (m_agent->is_user_login(provider)) {
 
                     /*disconnect lan*/
@@ -2744,7 +2752,7 @@ void GUI_App::init_app_config()
     SetAppName(SLIC3R_APP_KEY);
 //	SetAppName(SLIC3R_APP_KEY "-alpha");
 //  SetAppName(SLIC3R_APP_KEY "-beta");
-//	SetAppDisplayName(SLIC3R_APP_NAME);
+    SetAppDisplayName(SLIC3R_APP_NAME);
 
 	// Set the Slic3r data directory at the Slic3r XS module.
 	// Unix: ~/ .Slic3r
@@ -2779,7 +2787,11 @@ void GUI_App::init_app_config()
             std::string data_dir = wxStandardPaths::Get().GetUserDataDir().ToUTF8().data();
             //BBS create folder if not exists
             boost::filesystem::path data_dir_path(data_dir);
-            set_data_dir(data_dir);
+#ifdef _WIN32
+            if (std::string_view(SLIC3R_APP_NAME) == "Orc Slicer")
+                data_dir_path = data_dir_path.parent_path() / "OrcSlicer";
+#endif
+            set_data_dir(data_dir_path.string());
             if (!boost::filesystem::exists(data_dir_path)){
                 boost::filesystem::create_directory(data_dir_path);
             }
@@ -3350,7 +3362,7 @@ bool GUI_App::on_init_inner()
             RichMessageDialog
                 dlg(nullptr,
                     wxString::Format(_L("%s\nDo you want to continue?"), msg),
-                    "OrcaSlicer", wxICON_QUESTION | wxYES_NO);
+                    SLIC3R_APP_NAME, wxICON_QUESTION | wxYES_NO);
             dlg.ShowCheckBox(_L("Remember my choice"));
             if (dlg.ShowModal() != wxID_YES) return false;
 
@@ -3626,10 +3638,8 @@ bool GUI_App::on_init_inner()
         wxYield();
     }
 
-    // Initialize plugins after network then register on_load callbacks so once the plugin loads finish, it gets registered automatically.
-    // initialize() also installs the libslic3r hooks (capability resolver,
-    // slicing-pipeline dispatcher) via plugin_hooks::install() -- no
-    // per-capability wiring belongs here.
+    // initialize() installs the libslic3r hooks (capability resolver, slicing-pipeline dispatcher)
+    // through plugin_hooks::install(), so per-capability wiring does not belong here.
     PluginManager& plugin_mgr = PluginManager::instance();
     plugin_mgr.initialize();
 
@@ -3642,17 +3652,28 @@ bool GUI_App::on_init_inner()
 
     plugin_mgr.discover_plugins(false, true);
 
+    const auto bundled_anycubic = boost::filesystem::path(Slic3r::resources_dir()) / "anycubic_cloud" / "bundled" / "anycubic_cloud_any.py";
+    const std::string anycubic_key = make_local_plugin_key("anycubic_cloud_any");
+    bool activate_bundled_anycubic = false;
+    if (!app_config->get_bool("bundled_anycubic_installed") && boost::filesystem::is_regular_file(bundled_anycubic)) {
+        PluginDescriptor descriptor;
+        bool existing_installation = false;
+        std::string error;
+        if (plugin_mgr.inspect_local_plugin_package(bundled_anycubic, descriptor, existing_installation, error)
+            && (existing_installation || plugin_mgr.install_plugin(bundled_anycubic, error))) {
+            app_config->set_bool("bundled_anycubic_installed", true);
+            if (!existing_installation) {
+                plugin_mgr.rescan_plugins();
+                activate_bundled_anycubic = true;
+            }
+        } else {
+            BOOST_LOG_TRIVIAL(error) << "Could not install the bundled Anycubic Cloud plugin: " << error;
+        }
+    }
     init_plugin_gui_wiring();
 
     // Subscribe to the plugin loader and enumerate current actions (UI thread, once).
     m_action_registry->init();
-
-    for (const std::string& plugin_key : plugin_mgr.get_enabled_plugin_keys()) {
-        if (!plugin_mgr.is_plugin_loaded(plugin_key)) {
-            plugin_mgr.load_plugin(plugin_key, false);
-            BOOST_LOG_TRIVIAL(info) << "Auto-loading plugin on startup: " << plugin_key;
-        }
-    }
 
     copy_network_if_available();
     on_init_network();
@@ -3789,6 +3810,17 @@ bool GUI_App::on_init_inner()
         plater_->reset_project_dirty_initial_presets();
         plater_->update_project_dirty_from_presets();
         plater_->get_partplate_list().set_filament_count(preset_bundle->filament_presets.size());
+    }
+
+    // Plugin code runs on the load thread and may read the presets, so start the loads only once
+    // the presets are loaded and selected.
+    if (activate_bundled_anycubic)
+        plugin_mgr.load_plugin(anycubic_key);
+    for (const std::string& plugin_key : plugin_mgr.get_enabled_plugin_keys()) {
+        if (!plugin_mgr.is_plugin_loaded(plugin_key)) {
+            plugin_mgr.load_plugin(plugin_key, false);
+            BOOST_LOG_TRIVIAL(info) << "Auto-loading plugin on startup: " << plugin_key;
+        }
     }
 
     // BBS:
@@ -4501,6 +4533,11 @@ void GUI_App::select_machine(const std::string& agent_id)
         }
     }
 
+    // Orca: the print dialog blocks a printer whose type differs from the preset's model id, so the
+    // type must be that id, not the model name. A model no vendor profile lists has no id; the
+    // dialog accepts any printer then, and the name stays.
+    const std::string model_id = preset_bundle->printers.get_edited_preset().get_printer_type(preset_bundle);
+
     // If machine doesn't exist, create it first. The Orca agent never connects, so an entry saved
     // under it holds no binding; re-insert it for the active agent, whose machine list can't see
     // it otherwise. Entries bound by any other agent stay with that agent.
@@ -4510,7 +4547,7 @@ void GUI_App::select_machine(const std::string& agent_id)
         // We use dev_id as dev_ip to store the address (host:port)
         machine.dev_ip = dev_id;
         machine.dev_name = dev_id;
-        machine.printer_type = preset.config.opt_string("printer_model");
+        machine.printer_type = model_id.empty() ? preset.config.opt_string("printer_model") : model_id;
 
         existing = m_device_manager->insert_local_device(
             machine, "lan", "free", "", access_code);
@@ -4523,6 +4560,11 @@ void GUI_App::select_machine(const std::string& agent_id)
     } else if (agent_id == MOONRAKER_PRINTER_AGENT_ID && existing->printer_agent_id == agent_id &&
                (!existing->has_access_right() || existing->get_access_code() != access_code)) {
         existing->set_access_code(access_code);
+    }
+    // Entries saved before held the model name; this printer's preset gives the id to repair them.
+    if (!model_id.empty() && existing->printer_agent_id == agent_id && existing->printer_type != model_id) {
+        existing->printer_type = model_id;
+        DeviceManager::update_local_machine(*existing, app_config);
     }
     existing->local_use_ssl = boost::istarts_with(print_host, "https://");
     select_dev(dev_id);
@@ -5264,12 +5306,12 @@ void GUI_App::persist_window_geometry(wxTopLevelWindow *window, bool default_max
     const std::string name = into_u8(window->GetName());
 
     window->Bind(wxEVT_CLOSE_WINDOW, [=](wxCloseEvent &event) {
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< ": received wxEVT_CLOSE_WINDOW, trigger save for window_mainframe";
-        window_pos_save(window, "mainframe");
+        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": received wxEVT_CLOSE_WINDOW, trigger save for window_" << name;
+        window_pos_save(window, name);
         event.Skip();
     });
 
-    if (window_pos_restore(window, "mainframe", default_maximized)) {
+    if (window_pos_restore(window, name, default_maximized)) {
         on_window_geometry(window, [=]() {
             window_pos_sanitize(window);
         });
@@ -5526,6 +5568,30 @@ std::string GUI_App::handle_web_request(std::string cmd)
         boost::optional<std::string> command = root.get_optional<std::string>("command");
         if (command.has_value()) {
             std::string command_str = command.value();
+            if (command_str == "homepage_anycubic_status" || command_str == "homepage_anycubic_login" ||
+                command_str == "homepage_anycubic_logout") {
+                CallAfter([this, command_str] {
+                    auto* home = WebViewPanel::if_built();
+                    if (!home)
+                        return;
+                    const auto capability = std::dynamic_pointer_cast<PagesPluginCapability>(
+                        PluginManager::instance().get_plugin_capability({PluginCapabilityType::Pages,
+                            "Anycubic Cloud", make_local_plugin_key("anycubic_cloud_any")}));
+                    if (!capability || (app_config->get_stealth_mode() && command_str != "homepage_anycubic_logout")) {
+                        home->RunScript("SetAnycubicAccount({status:'unavailable'});");
+                        return;
+                    }
+                    const char* operation = command_str == "homepage_anycubic_logout" ? "sign_out" :
+                                            command_str == "homepage_anycubic_login" ? "sign_in" : "status";
+                    const nlohmann::json message = {{"type", "schnitt_anycubic_account"}, {"operation", operation}};
+                    try {
+                        capability->on_message(message.dump());
+                    } catch (...) {
+                        home->RunScript("SetAnycubicAccount({status:'account_failed'});");
+                    }
+                });
+                return "";
+            }
             static const std::unordered_set<std::string> stealth_blocked_info_commands = {
                 "get_login_info",
                 "get_orca_login_info",
@@ -6604,6 +6670,15 @@ void maybe_attach_updater_signature(Http& http, const std::string& canonical_que
 
 void GUI_App::check_new_version_sf(bool show_tips, int by_user)
 {
+    if (std::string_view(SLIC3R_APP_NAME) == "Orc Slicer") {
+        if (by_user != 0) {
+            wxMessageBox(
+                _L("Orc Slicer is maintained as a separate build. Install upstream OrcaSlicer releases separately. Orc Slicer updates are built from the Orc Slicer source."),
+                _L("Orc Slicer updates"), wxOK | wxICON_INFORMATION, GetTopWindow());
+        }
+        return;
+    }
+
     AppConfig* app_config = wxGetApp().app_config;
     bool       check_stable_only = app_config->get_bool("check_stable_update_only");
     auto version_check_url = app_config->version_check_url();
@@ -7014,7 +7089,7 @@ std::string GUI_App::format_display_version()
 {
     if (!version_display.empty()) return version_display;
 
-    version_display = SoftFever_VERSION;
+    version_display = ORC_SLICER_VERSION;
     return version_display;
 }
 
@@ -8674,6 +8749,7 @@ bool GUI_App::load_language(wxString language, bool initial)
         }
     }
 
+    bool use_environment_locale = false;
     // Generic fallback chain for all platforms
     if (locale_language_info == nullptr || !wxLocale::IsAvailable(locale_language_info->Language)) {
         auto try_locale = [](const wxLanguageInfo* candidate) -> const wxLanguageInfo* {
@@ -8690,6 +8766,15 @@ bool GUI_App::load_language(wxString language, bool initial)
                                         % fallback_locale_info->CanonicalName.ToUTF8().data() % requested_language_code.ToUTF8().data();
             locale_language_info = fallback_locale_info;
         }
+#if !defined(_WIN32) && !defined(__APPLE__)
+        // Uses the environment's locale last, since wxLocale::IsAvailable() can't report it (the AppImage forces LC_ALL=C).
+        else if (locale_t environment_locale = newlocale(LC_ALL_MASK, "", locale_t(0))) {
+            freelocale(environment_locale);
+            use_environment_locale = true;
+            BOOST_LOG_TRIVIAL(info) << boost::format("No locale for %1% or its fallbacks is installed. Using the environment locale instead.")
+                                        % requested_language_code.ToUTF8().data();
+        }
+#endif
     }
 
     if (initial) {
@@ -8726,9 +8811,10 @@ bool GUI_App::load_language(wxString language, bool initial)
         //}
     }
 
-	BOOST_LOG_TRIVIAL(trace) << boost::format("Switching wxLocales to %1%") % locale_language_info->CanonicalName.ToUTF8().data();
+    const std::string locale_name = use_environment_locale ? "the environment locale" : into_u8(locale_language_info->CanonicalName);
+	BOOST_LOG_TRIVIAL(trace) << boost::format("Switching wxLocales to %1%") % locale_name;
 
-    if (!wxLocale::IsAvailable(locale_language_info->Language)) {
+    if (!use_environment_locale && !wxLocale::IsAvailable(locale_language_info->Language)) {
     	// Loading the language dictionary failed.
 	    wxString message = wxString::Format(_L("Switching Orca Slicer to language %s failed."), requested_language_code);
 #if !defined(_WIN32) && !defined(__APPLE__)
@@ -8748,10 +8834,13 @@ bool GUI_App::load_language(wxString language, bool initial)
     //FIXME wxWidgets cause havoc if the current locale is deleted. We just forget it causing memory leaks for now.
     m_wxLocale.release();
     m_wxLocale = Slic3r::make_unique<wxLocale>();
-    m_wxLocale->Init(locale_language_info->Language);
+    // Defers the wxstd catalog until after SetLanguage() below, so it matches the dictionary's language.
+    if (!m_wxLocale->Init(use_environment_locale ? wxLANGUAGE_DEFAULT : locale_language_info->Language, wxLOCALE_DONT_LOAD_DEFAULT))
+        BOOST_LOG_TRIVIAL(error) << boost::format("Failed to set the locale to %1%") % locale_name;
     // Override language at the active wxTranslations class (which is stored in the active m_wxLocale)
     // to load possibly different dictionary, for example, load Czech dictionary for Slovak language.
     wxTranslations::Get()->SetLanguage(language_dict);
+    wxTranslations::Get()->AddStdCatalog();
     m_wxLocale->AddCatalog(SLIC3R_APP_KEY);
     m_active_language_code = requested_language_code;
     m_imgui->set_language(into_u8(requested_language_code));
@@ -10118,19 +10207,34 @@ bool GUI_App::window_pos_restore(wxTopLevelWindow* window, const std::string &na
     }
 
     const wxRect& rect = metrics->get_rect();
+    const bool    maximized = metrics->get_maximized();
 #if defined(__WXGTK__)
+    const bool on_x11 = !Slic3r::GUI::is_running_on_wayland();
     // On Wayland, SetPosition() is a no-op for top-level windows.
-    // Only restore size and maximize state.
-    if (!Slic3r::GUI::is_running_on_wayland())
+    if (on_x11)
+#else
+    constexpr bool on_x11 = false;
 #endif
         window->SetPosition(rect.GetPosition());
-    window->SetSize(rect.GetSize());
-    window->Maximize(metrics->get_maximized());
+    // The rect saved for a maximized window is the maximized one. On X11 an
+    // undecorated window that resizes itself to exactly the monitor rect is turned
+    // into a fullscreen window by Mutter based WMs; the other ports need the resize
+    // to give Restore Down the saved normal size. #17191
+    if (! on_x11 || ! maximized)
+        window->SetSize(rect.GetSize());
+    window->Maximize(maximized);
     return true;
 }
 
 void GUI_App::window_pos_sanitize(wxTopLevelWindow* window)
 {
+#if defined(__WXGTK__)
+    // On X11, moving or resizing a maximized or fullscreen window is read as a
+    // fullscreen request by Mutter based WMs. #17191
+    if (!Slic3r::GUI::is_running_on_wayland() && (window->IsMaximized() || window->IsFullScreen()))
+        return;
+#endif
+
     /*unsigned*/int display_idx = wxDisplay::GetFromWindow(window);
     wxRect display;
     if (display_idx == wxNOT_FOUND) {
@@ -10325,7 +10429,7 @@ void GUI_App::associate_files(std::wstring extend)
 
     std::wstring prog_path = L"\"" + std::wstring(app_path) + L"\"";
     std::wstring prog_id = L" Orca.Slicer.1";
-    std::wstring prog_desc = L"OrcaSlicer";
+    std::wstring prog_desc = wxString(SLIC3R_APP_NAME).ToStdWstring();
     std::wstring prog_command = prog_path + L" \"%1\"";
     std::wstring reg_base = L"Software\\Classes";
     std::wstring reg_extension = reg_base + L"\\." + extend;
@@ -10352,7 +10456,7 @@ void GUI_App::disassociate_files(std::wstring extend)
 
     std::wstring prog_path = L"\"" + std::wstring(app_path) + L"\"";
     std::wstring prog_id = L" Orca.Slicer.1";
-    std::wstring prog_desc = L"OrcaSlicer";
+    std::wstring prog_desc = wxString(SLIC3R_APP_NAME).ToStdWstring();
     std::wstring prog_command = prog_path + L" \"%1\"";
     std::wstring reg_base = L"Software\\Classes";
     std::wstring reg_extension = reg_base + L"\\." + extend;
@@ -10368,6 +10472,7 @@ void GUI_App::disassociate_files(std::wstring extend)
     if (!is_associate_3mf && !is_associate_stl && !is_associate_step)
     {
         is_new |= del_win_registry(HKEY_CURRENT_USER, reg_prog_id.c_str(), prog_desc.c_str());
+        is_new |= del_win_registry(HKEY_CURRENT_USER, reg_prog_id.c_str(), L"OrcaSlicer");
         is_new |= del_win_registry(HKEY_CURRENT_USER, reg_prog_id_command.c_str(), prog_command.c_str());
     }
 

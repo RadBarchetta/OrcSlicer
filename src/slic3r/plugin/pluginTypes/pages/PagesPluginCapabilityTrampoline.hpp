@@ -15,6 +15,9 @@
 
 namespace Slic3r {
 
+bool dispatch_anycubic_device_message(const PluginCapabilityId& id, const pybind11::function& handler,
+                                      const nlohmann::json& message);
+
 class PyPagesPluginCapabilityTrampoline : public PyPluginCommonTrampoline<PagesPluginCapability>
 {
 public:
@@ -40,6 +43,20 @@ public:
             get_ui);
     }
 
+    void on_load() override
+    {
+        PyPluginCommonTrampoline<PagesPluginCapability>::on_load();
+        if (identity().plugin_key == "anycubic_cloud_any" && identity().name == "Anycubic Cloud")
+            on_message(R"({"type":"schnitt_device_info","operation":"startup"})");
+    }
+
+    void on_unload() override
+    {
+        if (identity().plugin_key == "anycubic_cloud_any" && identity().name == "Anycubic Cloud")
+            on_message(R"({"type":"schnitt_device_info","operation":"shutdown"})");
+        PyPluginCommonTrampoline<PagesPluginCapability>::on_unload();
+    }
+
     void on_message(std::string message) override
     {
         PluginCapabilityInterface::RefCounter ref_counter(*this);
@@ -56,6 +73,9 @@ public:
         nlohmann::json data = nlohmann::json::parse(message, nullptr, false);
         if (data.is_discarded())
             data = message;
+
+        if (dispatch_anycubic_device_message(identity(), override, data))
+            return;
 
         ORCA_PY_LOGGED_OVERRIDE_BODY(override(::Slic3r::json_to_py(data)));
     }

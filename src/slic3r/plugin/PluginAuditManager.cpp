@@ -326,8 +326,13 @@ bool PluginAuditManager::network_permission_matches(const std::vector<std::strin
 
     const std::string target_host =
         target_is_url ? std::string{} : without_ipv6_brackets(network_host_from_target(target));
-    if (!target_is_url && target_host.empty())
+    if (!target_is_url && target_host.empty()) {
+        // Python's outbound MQTT client may ask the OS to pick a source port.
+        // This hostless tuple can reuse its exact saved grant, with no host-wide match.
+        if (target == "('', 0)")
+            return std::find(granted.begin(), granted.end(), target) != granted.end();
         return false;
+    }
 
     for (const std::string& entry : granted) {
         // Preserve an exact grant recorded by an older release, e.g. a full URL with a query.

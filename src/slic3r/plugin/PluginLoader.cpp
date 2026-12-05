@@ -293,7 +293,14 @@ bool load(const PluginDescriptor&                          descriptor,
 
     if (!skip_deps) {
         std::string pkg_install_error;
-        if (!install_packages(descriptor.dependencies, pkg_install_error)) {
+        boost::filesystem::path wheelhouse;
+        if (descriptor.plugin_key == "anycubic_cloud_any"
+            && descriptor.dependencies == std::vector<std::string>{"paho-mqtt==2.2.0", "pyaes==1.6.1"}) {
+            const auto bundled = boost::filesystem::path(resources_dir()) / "anycubic_cloud" / "bundled";
+            if (boost::filesystem::is_directory(bundled))
+                wheelhouse = bundled;
+        }
+        if (!install_packages(descriptor.dependencies, pkg_install_error, wheelhouse)) {
             error = GUI::format(_u8L("Failed to install plugin dependencies: %1%"), pkg_install_error);
             return false;
         }
@@ -505,7 +512,7 @@ bool load(const PluginDescriptor&                          descriptor,
     return true;
 }
 
-bool install_packages(const std::vector<std::string>& pkgs, std::string& error)
+bool install_packages(const std::vector<std::string>& pkgs, std::string& error, const boost::filesystem::path& wheelhouse)
 {
     if (pkgs.empty())
         return true;
@@ -533,6 +540,8 @@ bool install_packages(const std::vector<std::string>& pkgs, std::string& error)
     }
 
     std::vector<std::string> args = {"pip", "install", "--python", python_executable, "--no-python-downloads", "--target", target_dir};
+    if (!wheelhouse.empty())
+        args.insert(args.end(), {"--offline", "--no-index", "--find-links", wheelhouse.string()});
     args.insert(args.end(), pkgs.begin(), pkgs.end());
 
     BOOST_LOG_TRIVIAL(info) << "Installing Python packages via uv for " << python_executable << ": "

@@ -21,6 +21,7 @@
 #include <wx/bookctrl.h>
 #include "slic3r/GUI/LazyPage.hpp"
 #include "slic3r/GUI/Monitor.hpp"
+#include "slic3r/GUI/KobraCloudPrintHost.hpp"
 #include "slic3r/GUI/PrinterWebView.hpp"
 #include "slic3r/GUI/MultiMachinePage.hpp"
 #include "slic3r/GUI/CalibrationPanel.hpp"
@@ -371,6 +372,9 @@ public:
 static wxIcon main_frame_icon(GUI_App::EAppMode app_mode)
 {
 #if _WIN32
+    const wxIcon icon(Slic3r::var("OrcSlicerRoaringOrc.ico"), wxBITMAP_TYPE_ICO);
+    if (icon.IsOk())
+        return icon;
     std::wstring path(size_t(MAX_PATH), wchar_t(0));
     int len = int(::GetModuleFileName(nullptr, path.data(), MAX_PATH));
     if (len > 0 && len < MAX_PATH) {
@@ -508,7 +512,7 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
     default:
     case GUI_App::EAppMode::Editor:
         m_taskbar_icon = std::make_unique<OrcaSlicerTaskBarIcon>(wxTBI_DOCK);
-        m_taskbar_icon->SetIcon(wxIcon(Slic3r::var("OrcaSlicer-mac_256px.ico"), wxBITMAP_TYPE_ICO), "OrcaSlicer");
+        m_taskbar_icon->SetIcon(wxIcon(Slic3r::var("OrcaSlicer-mac_256px.ico"), wxBITMAP_TYPE_ICO), SLIC3R_APP_NAME);
         break;
     case GUI_App::EAppMode::GCodeViewer:
         break;
@@ -610,7 +614,9 @@ DPIFrame(NULL, wxID_ANY, "", wxDefaultPosition, wxDefaultSize, BORDERLESS_FRAME_
 
     //BBS
     Bind(EVT_SELECT_TAB, [this](wxCommandEvent& evt) {
-        m_tabpanel->SelectPageByName(evt.GetString());
+        const wxString& tab = evt.GetString();
+        if (!m_tabpanel->SelectPageByName(tab) && tab == TAB_ID_MONITOR)
+            m_tabpanel->SelectPageByName(TAB_ID_MONITOR_WEB);
     });
 
     Bind(EVT_SYNC_CLOUD_PRESET, &MainFrame::on_select_default_preset, this);
@@ -2101,6 +2107,7 @@ bool MainFrame::can_send_gcode() const
     if (m_plater && !m_plater->model().objects.empty())
     {
         auto cfg = wxGetApp().preset_bundle->printers.get_edited_preset().config;
+        apply_kobra_cloud_print_host(cfg);
 
         const auto *print_host_opt = cfg.option<ConfigOptionString>("print_host");
         if (! print_host_opt) return false;
@@ -2227,6 +2234,12 @@ std::vector<MainFrame::PrintSelectType> MainFrame::available_print_actions() con
     std::vector<PrintSelectType> actions;
     const auto preset_bundle      = wxGetApp().preset_bundle;
     const bool use_printer_agents = wxGetApp().app_config->get_bool("use_printer_agents");
+
+    if (preset_bundle) {
+        auto config = preset_bundle->printers.get_edited_preset().config;
+        if (apply_kobra_cloud_print_host(config))
+            return {eSendGcode, eExportSlicedFile, eExportGcode};
+    }
 
     if (preset_bundle && !preset_bundle->is_bbl_vendor() && !use_printer_agents) {
         // ThirdParty actions
@@ -2957,7 +2970,7 @@ wxMenu* MainFrame::generate_help_menu()
 
     // About
 #ifndef __APPLE__
-    wxString about_title = wxString::Format(_L("&About %s"), SLIC3R_APP_FULL_NAME);
+    wxString about_title = wxString::Format(_L("&About %s"), wxGetApp().is_editor() ? "Orc Slicer" : GCODEVIEWER_APP_NAME);
     append_menu_item(helpMenu, wxID_ANY, about_title, about_title,
             [](wxCommandEvent&) { Slic3r::GUI::about(); });
 #endif
@@ -3599,7 +3612,7 @@ void MainFrame::init_menubar_as_editor()
 #endif
 
 #ifdef __APPLE__
-    wxString about_title = wxString::Format(_L("&About %s"), SLIC3R_APP_FULL_NAME);
+    wxString about_title = wxString::Format(_L("&About %s"), wxGetApp().is_editor() ? "Orc Slicer" : GCODEVIEWER_APP_NAME);
     append_menu_item(
         parent_menu, wxID_ANY, _L(about_title), "",
         [](wxCommandEvent &) { Slic3r::GUI::about();},

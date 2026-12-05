@@ -13,6 +13,11 @@ function OnInit()
 
 	SendMsg_GetLoginInfo();
 	SendMsg_GetBambuLoginInfo();
+	SendSimpleCommand("homepage_anycubic_status");
+	window.addEventListener("focus", () => SendSimpleCommand("homepage_anycubic_status"));
+	window.setInterval(() => {
+	  if (!document.hidden) SendSimpleCommand("homepage_anycubic_status");
+	}, 5000);
 	SendMsg_GetRecentFile();
 	SendMsg_GetStaffPick();
 
@@ -223,8 +228,40 @@ var AccountRows = {
   orca:  { row: "#OrcaAccount",  name: "#UserName",      avatar: "#UserAvatarIcon",  dot: null,
            loginCmd: "homepage_orca_login_or_register",  logoutCmd: "homepage_orca_logout" },
   bambu: { row: "#BambuAccount", name: "#BambuUserName", avatar: "#BambuAvatarIcon", dot: "#BambuStatusDot",
-           loginCmd: "homepage_bambu_login_or_register", logoutCmd: "homepage_bambu_logout" }
+           loginCmd: "homepage_bambu_login_or_register", logoutCmd: "homepage_bambu_logout" },
+  anycubic: { row: "#AnycubicAccount", name: "#AnycubicUserName", avatar: "#AnycubicAvatarIcon", dot: "#AnycubicStatusDot",
+              loginCmd: "homepage_anycubic_login", logoutCmd: "homepage_anycubic_logout" }
 };
+
+function ToggleAnycubicSection() {
+  const expanded = !$("#AnycubicCloudBody").hasClass("Expanded");
+  $("#AnycubicCloudBody").toggleClass("Expanded", expanded);
+  $("#AnycubicCloudHeader").toggleClass("Expanded", expanded).attr("aria-expanded", String(expanded));
+  $("#AnycubicAccount").attr("tabindex", expanded ? "0" : "-1");
+  if (!expanded && m_OpenAccountMenu === "anycubic") CloseAccountMenu();
+}
+
+function SetAnycubicAccount(result) {
+  const available = result.status !== "unavailable";
+  const row = $("#AnycubicAccount");
+  const changed = (result.signed_in === true) !== row.hasClass("SignedIn");
+  row.toggleClass("Disabled", !available).attr("aria-disabled", available ? null : "true");
+  if (result.signed_in && (changed || $("#AnycubicUserName").text() !== (result.name || "Anycubic account")))
+    SetAccountSignedIn("anycubic", null, result.name || "Anycubic account", null);
+  else if (!result.signed_in && changed && result.status !== "account_failed")
+    SetAccountSignedOut("anycubic");
+  const feedback = {
+    unavailable: "Anycubic Cloud requires the enabled local plugin and cloud access.",
+    no_session: "Sign in to Anycubic Slicer Next first, then try again.",
+    login_failed: "Anycubic rejected the available session. Sign in again in Anycubic Slicer Next.",
+    fresh_session_required: "Sign out in Anycubic Slicer Next, sign back in with your password, then click Login here.",
+    signed_out: "Signed out. To reconnect, sign out in Anycubic Slicer Next and sign back in with your password.",
+    account_busy: "An Anycubic request is running. Try again shortly.",
+    account_failed: "Could not update the Anycubic session."
+  };
+  if (result.status !== "status" || changed)
+    $("#AnycubicFeedback").text(feedback[result.status] || "");
+}
 
 var BAMBU_FOLD_KEY = "OrcaHome_BambuCloudExpanded";
 
@@ -271,6 +308,8 @@ function OnAccountRowClick(strProvider) {
 
   if (!row.hasClass("SignedIn")) {
     CloseAccountMenu();
+    if (strProvider === "anycubic")
+      $("#AnycubicFeedback").text("Connecting to Anycubic Cloud…");
     SendSimpleCommand(account.loginCmd);
   } else if (m_OpenAccountMenu === strProvider) {
     CloseAccountMenu();
@@ -299,7 +338,8 @@ function CloseAccountMenu() {
 }
 
 function OnAccountMenuLogout() {
-  var account = AccountRows[m_OpenAccountMenu];
+  var provider = m_OpenAccountMenu;
+  var account = AccountRows[provider];
   CloseAccountMenu();
   if (account) SendSimpleCommand(account.logoutCmd);
 }

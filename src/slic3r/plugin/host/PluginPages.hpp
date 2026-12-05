@@ -66,7 +66,9 @@ public:
 
     void relayout();
 
-    void select_page(const PluginCapabilityId& id);
+    bool select_page(const PluginCapabilityId& id);
+    bool mount_page(const PluginCapabilityId& id, wxWindow& host);
+    void unmount_page(const PluginCapabilityId& id, wxWindow& host);
 
 private:
     std::shared_ptr<PagesPluginCapability> get_pages_cap(const PluginCapabilityId& id, bool is_enabled) const;
@@ -80,6 +82,7 @@ private:
     {
         GUI::LazyPage<PluginPage>* page{nullptr};
         wxBitmap                   icon;
+        wxWindow*                  host{nullptr};
     };
 
     std::map<PluginCapabilityId, Page> m_pages;

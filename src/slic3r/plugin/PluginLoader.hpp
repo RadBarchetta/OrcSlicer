@@ -30,7 +30,7 @@ void unload(Plugin& plugin);
 
 // Install Python dependencies into the shared packages directory via the bundled uv. Blocks, with
 // a 120 s cap.
-bool install_packages(const std::vector<std::string>& pkgs, std::string& error);
+bool install_packages(const std::vector<std::string>& pkgs, std::string& error, const boost::filesystem::path& wheelhouse = {});
 
 // Read a local .py/.whl package's metadata without installing it, and report whether a package is
 // already installed under the same directory.

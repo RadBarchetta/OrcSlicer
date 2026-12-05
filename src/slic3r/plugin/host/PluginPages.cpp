@@ -1,6 +1,7 @@
 #include "PluginPages.hpp"
 
 #include "libslic3r/AppConfig.hpp"
+#include "libslic3r/Utils.hpp"
 #include "slic3r/GUI/GUI.hpp"
 #include "slic3r/GUI/Notebook.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
@@ -16,6 +17,9 @@
 #include <boost/log/trivial.hpp>
 #include <memory>
 #include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <cstddef>
 #include <nlohmann/json.hpp>
 
@@ -32,6 +36,7 @@
 #include <wx/event.h>
 #include <wx/menu.h>
 #include <wx/sizer.h>
+#include <wx/window.h>
 
 #include <utility>
 #include <wx/webview.h>
@@ -39,6 +44,12 @@
 
 namespace Slic3r {
 namespace {
+
+bool is_embedded_anycubic_page(const PluginCapabilityId& id)
+{
+    return id.plugin_key == "anycubic_cloud_any" && id.name == "Anycubic Cloud";
+}
+
 
 constexpr char PLUGIN_PAGE_BRIDGE_JS[] = R"JS(
 (function () {
@@ -119,7 +130,17 @@ std::optional<std::string> PluginPage::page_html()
         return std::nullopt;
 
     try {
-        return m_cap->get_ui();
+        auto html = m_cap->get_ui();
+        const auto id = m_cap->identity();
+        if (is_embedded_anycubic_page(id)) {
+            const auto end = html.rfind("</body>");
+            if (end != std::string::npos) {
+                std::ifstream layout(std::filesystem::u8path(resources_dir()) / "anycubic_cloud" / "workbench.html");
+                if (layout)
+                    html.insert(end, std::string(std::istreambuf_iterator<char>(layout), {}));
+            }
+        }
+        return html;
     } catch (const std::exception& error) {
         BOOST_LOG_TRIVIAL(error) << "Failed to load plugin page '" << m_cap->name() << "': " << error.what();
     } catch (...) {
@@ -296,6 +317,11 @@ void PluginPages::remove_page(const PluginCapabilityId& id)
         return;
 
     GUI::LazyPage<PluginPage>* page = it->second.page;
+    if (wxWindow* host = it->second.host) {
+        host->GetSizer()->Detach(page);
+        page->Hide();
+        host->Layout();
+    }
     // Only a built page has installed a message sender on the capability.
     if (PluginPage* built = page->get())
         built->detach_capability();
@@ -330,21 +356,26 @@ void PluginPages::relayout()
         }),
         m_order.end());
 
+    std::vector<PluginCapabilityId> standalone;
+    // The bundled Anycubic page is mounted inside the Kobra Device tab.
+    for (const auto& id : m_order)
+        if (!m_pages.at(id).host && !is_embedded_anycubic_page(id))
+            standalone.push_back(id);
     const int visible_slots = std::max(1, m_visible_page_count);
-    const bool need_overflow = static_cast<int>(m_order.size()) > visible_slots;
+    const bool need_overflow = static_cast<int>(standalone.size()) > visible_slots;
 
     // Every visible slot is a normal, individual tab hosting its own page. When there's
     // overflow, the last slot's page is swappable via m_overflow_button/show_overflow_menu()
     // rather than being a fixed page — m_swapped_in_id tracks which one currently sits there.
     std::vector<PluginCapabilityId> tab_ids;
     if (!need_overflow) {
-        tab_ids = m_order;
+        tab_ids = standalone;
         m_swapped_in_id.reset();
     } else {
-        const auto overflow_begin = m_order.begin() + (visible_slots - 1);
-        tab_ids.assign(m_order.begin(), overflow_begin);
+        const auto overflow_begin = standalone.begin() + (visible_slots - 1);
+        tab_ids.assign(standalone.begin(), overflow_begin);
 
-        if (!m_swapped_in_id || std::find(overflow_begin, m_order.end(), *m_swapped_in_id) == m_order.end())
+        if (!m_swapped_in_id || std::find(overflow_begin, standalone.end(), *m_swapped_in_id) == standalone.end())
             m_swapped_in_id = *overflow_begin;
         tab_ids.push_back(*m_swapped_in_id);
     }
@@ -411,24 +442,78 @@ void PluginPages::relayout()
             mainframe->fit_tab_labels();
 }
 
-void PluginPages::select_page(const PluginCapabilityId& id)
+bool PluginPages::select_page(const PluginCapabilityId& id)
 {
-    if (m_parent == nullptr || m_pages.find(id) == m_pages.end())
-        return;
+    const auto it = m_pages.find(id);
+    if (m_parent == nullptr || it == m_pages.end())
+        return false;
+    if (wxWindow* host = it->second.host) {
+        while (host && host->GetParent() != m_parent)
+            host = host->GetParent();
+        const int index = host ? m_parent->FindPage(host) : wxNOT_FOUND;
+        if (index == wxNOT_FOUND)
+            return false;
+        m_parent->SetSelection(static_cast<size_t>(index));
+        return m_parent->GetSelection() == index;
+    }
 
     // Swap the page into the visible slot first when it lives behind the overflow menu.
     m_swapped_in_id = id;
     relayout();
     m_parent->SelectPageByName(page_tab_id(id));
+    return m_parent->GetSelectedPageName() == page_tab_id(id);
+}
+
+bool PluginPages::mount_page(const PluginCapabilityId& id, wxWindow& host)
+{
+    const auto it = m_pages.find(id);
+    if (m_parent == nullptr || it == m_pages.end() || !host.GetSizer())
+        return false;
+    auto& entry = it->second;
+    if (entry.host)
+        return entry.host == &host;
+
+    entry.host = &host;
+    relayout();
+    if (!entry.page->Reparent(&host)) {
+        entry.host = nullptr;
+        relayout();
+        return false;
+    }
+    host.GetSizer()->Add(entry.page, 1, wxEXPAND);
+    entry.page->Show(true);
+    host.Layout();
+    return true;
+}
+
+void PluginPages::unmount_page(const PluginCapabilityId& id, wxWindow& host)
+{
+    const auto it = m_pages.find(id);
+    if (it == m_pages.end() || it->second.host != &host)
+        return;
+    auto& entry = it->second;
+    entry.page->Hide();
+    host.GetSizer()->Detach(entry.page);
+    if (!entry.page->Reparent(m_parent)) {
+        host.GetSizer()->Add(entry.page, 1, wxEXPAND);
+        entry.page->Show(true);
+        return;
+    }
+    entry.host = nullptr;
+    relayout();
 }
 
 void PluginPages::show_overflow_menu()
 {
     const int visible_slots = std::max(1, m_visible_page_count);
-    if (m_overflow_button == nullptr || static_cast<int>(m_order.size()) <= visible_slots)
+    std::vector<PluginCapabilityId> standalone;
+    for (const auto& id : m_order)
+        if (!m_pages.at(id).host && !is_embedded_anycubic_page(id))
+            standalone.push_back(id);
+    if (m_overflow_button == nullptr || static_cast<int>(standalone.size()) <= visible_slots)
         return;
 
-    const std::vector<PluginCapabilityId> overflow_ids(m_order.begin() + (visible_slots - 1), m_order.end());
+    const std::vector<PluginCapabilityId> overflow_ids(standalone.begin() + (visible_slots - 1), standalone.end());
 
     wxMenu menu;
     for (size_t i = 0; i < overflow_ids.size(); ++i)

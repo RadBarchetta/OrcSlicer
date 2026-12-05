@@ -1,6 +1,10 @@
 Build
 Build.bat
 /build/
+/.git/
+/.agents/
+/.codex/
+/.aws/
 deps/build
 MYMETA.json
 MYMETA.yml

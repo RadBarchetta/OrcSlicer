@@ -1,0 +1,17 @@
+services:
+  orc-slicer:
+    image: orc-slicer:1.0.1
+    platform: linux/amd64
+    build:
+      context: ../..
+      dockerfile: scripts/docker/Dockerfile
+    ports:
+      - "127.0.0.1:6080:6080"
+    shm_size: 512m
+    volumes:
+      - slicer-profile:/home/slicer
+      - slicer-projects:/projects
+
+volumes:
+  slicer-profile:
+  slicer-projects:

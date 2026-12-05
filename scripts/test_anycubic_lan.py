@@ -1,0 +1,170 @@
+from io import BytesIO
+from pathlib import Path
+from unittest import TestCase, main
+from unittest.mock import Mock
+
+
+resource = Path(__file__).resolve().parents[1] / "resources" / "anycubic_cloud" / "device_controls.py"
+scope = {"api": {}}
+exec(compile(resource.read_text(encoding="utf-8"), str(resource), "exec"), scope)
+
+
+class TestKobraLan(TestCase):
+    def test_connection_is_limited_to_private_addresses(self):
+        address = scope["lan_address"]
+        self.assertEqual(address("192.168.4.23"), "192.168.4.23")
+        for value in ("127.0.0.1", "169.254.169.254", "8.8.8.8", "192.168.4.23:9883",
+                      "https://192.168.4.23", "192.168.4.23.example.com"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                address(value)
+
+    def test_limits_and_envelope_for_temperature_commands(self):
+        printer = scope["KobraLan"]("192.168.4.23")
+        printer.command = Mock(return_value=True)
+        printer.snapshot = Mock(return_value={"readings": {"target_chamber_temp": 65}})
+        self.assertTrue(printer.set_control("temperature", "chamber", 65))
+        printer.command.assert_called_once_with("tempature", "set", {
+            "type": 0, "target_nozzle_temp": 0, "target_hotbed_temp": 0,
+            "target_chamber_temp": 65,
+        })
+        for value in (True, -1, 66, 40.5):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                printer.set_control("temperature", "chamber", value)
+        self.assertEqual(printer.command.call_count, 1)
+
+    def test_lan_uses_the_shared_status_fields(self):
+        status = scope["lan_status"]({
+            "model": "Anycubic Kobra S1 Max", "state": "printing",
+            "readings": {"curr_nozzle_temp": 215, "curr_chamber_temp": 29, "target_chamber_temp": 0},
+            "job": {"active": True, "paused": False, "layer": 3, "layers": 25},
+        })
+        self.assertEqual(status["type"], "status")
+        self.assertEqual(status["transport"], "lan")
+        self.assertEqual(status["temps"]["nozzle"], 215)
+        self.assertEqual(status["control_telemetry"]["curr_chamber_temp"], 29)
+        self.assertEqual(status["print"]["total_layers"], 25)
+        self.assertTrue(status["job"]["can_pause"])
+        self.assertFalse(status["job"]["can_resume"])
+        self.assertFalse(scope["lan_status"]()["printer"]["online"])
+
+    def test_lan_motion_checks_idle_state_and_z_travel(self):
+        printer = scope["KobraLan"]("192.168.4.23")
+        printer.command = Mock(return_value=True)
+        printer.reports["info"] = {"state": "printing"}
+        printer.reports["axis"] = {"coordinates": {"x": 12, "y": 10, "z": 349}}
+        with self.assertRaises(ValueError):
+            printer.move({"axis": "z", "direction": "negative", "distance": 1})
+        printer.reports["info"]["state"] = "free"
+        with self.assertRaises(ValueError):
+            printer.move({"axis": "z", "direction": "positive", "distance": 15})
+        printer.command.assert_not_called()
+        self.assertTrue(printer.move({"axis": "z", "direction": "negative", "distance": 1}))
+        printer.command.assert_called_once_with("axis", "move", {"axis": 3, "move_type": 0, "distance": 1}, 20)
+
+    def test_flv_camera_preserves_configuration_keyframes_and_signed_timestamps(self):
+        def tag(kind, data, timestamp=0):
+            return (bytes([kind]) + len(data).to_bytes(3, "big")
+                    + (timestamp & 0xffffff).to_bytes(3, "big") + bytes([timestamp >> 24])
+                    + bytes(3) + data + (11 + len(data)).to_bytes(4, "big"))
+
+        config = bytes.fromhex("0164c028ffee00")
+        sample = bytes.fromhex("0000000165")
+        stream = BytesIO(
+            b"FLV\x01\x01\x00\x00\x00\x09" + bytes(4) + tag(8, b"audio")
+            + tag(9, b"\x17\x00" + bytes(3) + config)
+            + tag(9, b"\x17\x01\xff\xff\xfe" + sample, 300)
+        )
+        packets = scope["flv_avc_packets"](stream)
+        self.assertEqual(next(packets), ({"kind": "config", "codec": "avc1.64c028"}, config))
+        self.assertEqual(next(packets), ({"kind": "frame", "key": True, "timestamp": 298000, "decode_timestamp": 300}, sample))
+        with self.assertRaises(EOFError):
+            next(packets)
+
+    def test_direct_print_maps_black_petg_to_the_exact_slot(self):
+        gcode = b'; paint_info = [{"paint_color":[0,0,0],"material_type":"PETG","paint_index":0}]\n'
+        boxes = [{"index": 0, "slots": [
+            {"index": 0, "material": "PETG", "color": [255, 255, 255]},
+            {"index": 1, "material": "PETG", "color": [0, 0, 0]},
+        ]}]
+        route = scope["lan_print_mapping"](gcode, boxes)
+        self.assertEqual(route["ams_box_mapping"][0]["ams_index"], 1)
+        self.assertEqual(scope["lan_print_mapping"](gcode, []), {"use_ams": False})
+        with self.assertRaises(ValueError):
+            scope["lan_print_mapping"](b"G28", boxes)
+        boxes[0]["slots"].append({"index": 2, "material": "PETG", "color": [0, 0, 0]})
+        with self.assertRaises(ValueError):
+            scope["lan_print_mapping"](gcode, boxes)
+
+    def test_lan_preferences_survive_a_new_page_and_preserve_other_config(self):
+        import json
+        from types import SimpleNamespace
+
+        stored = {"logged_in": True}
+
+        def save(value):
+            stored.update(json.loads(value))
+            return True
+
+        def page():
+            return SimpleNamespace(get_config=lambda: json.dumps(stored), save_config=save)
+
+        preferences = scope["lan_preferences"]
+        preferences(page(), orc_lan_active=True)
+        preferences(page(), orc_lan_host="192.168.4.23")
+        self.assertEqual(preferences(page()), {
+            "logged_in": True, "orc_lan_active": True, "orc_lan_host": "192.168.4.23",
+        })
+        preferences(page(), orc_lan_active=False)
+        self.assertEqual(preferences(page())["orc_lan_host"], "192.168.4.23")
+
+    def test_print_activity_preserves_firmware_stage_and_stage_progress(self):
+        activity = scope["print_activity"]
+        self.assertEqual(activity(True, False, {"state": "nozzle_purging", "print_status": 13,
+                                                "progress": 100}),
+                         {"activity": "Nozzle purging", "progress": 100})
+        self.assertEqual(activity(True, False, {"state": "busy", "print_status": 6, "progress": "0"}),
+                         {"activity": "Heating", "progress": 0})
+        self.assertEqual(activity(True, True, {"state": "printing", "progress": 43.8}),
+                         {"activity": "Paused", "progress": 44})
+        self.assertEqual(activity(True, False, {"state": "updated"}, {"print_status": 31}),
+                         {"activity": "Z-offset calibration"})
+        self.assertEqual(activity(False, False, {"state": "finished", "progress": 100}), {})
+
+    def test_startup_restores_saved_lan_target_without_a_device_page(self):
+        import threading
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        page = SimpleNamespace(
+            get_config=lambda: {"orc_lan_active": True, "orc_lan_host": "192.168.4.23"},
+            post_message=Mock(),
+        )
+        api = {"threading": SimpleNamespace(Event=threading.Event, Thread=Mock())}
+        with patch.dict(scope, {"api": api, "dispatch_lan": Mock()}):
+            scope["restore_lan_printer"](page)
+            page.post_message.assert_called_once_with({"type": "schnitt_print_target", "lan": True})
+            scope["dispatch_lan"].assert_called_once_with(
+                page, {"type": "schnitt_device_info", "host": "192.168.4.23"})
+            api["threading"].Thread.return_value.start.assert_called_once()
+
+    def test_startup_keeps_cloud_mode_when_last_selected(self):
+        from types import SimpleNamespace
+
+        page = SimpleNamespace(
+            get_config=lambda: {"orc_lan_active": False, "orc_lan_host": "192.168.4.23"},
+            post_message=Mock(),
+        )
+        scope["restore_lan_printer"](page)
+        page.post_message.assert_not_called()
+
+    def test_stop_requires_a_current_job(self):
+        printer = scope["KobraLan"]("192.168.4.23")
+        printer.command = Mock()
+        printer.reports["info"] = {"state": "free", "project": None}
+        with self.assertRaises(ValueError):
+            printer.job_action("stop")
+        printer.command.assert_not_called()
+
+
+if __name__ == "__main__":
+    main()

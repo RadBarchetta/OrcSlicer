@@ -86,6 +86,7 @@ private:
     MediaFilePanel*     m_media_file_panel{ nullptr };
     UpgradePanel*       m_upgrade_panel{ nullptr };
     HMSPanel*           m_hms_panel{ nullptr };
+    wxPanel*            m_kobra_cloud_panel{ nullptr };
 
 	/* side tools */
     SideTools*      m_side_tools{nullptr};
@@ -138,6 +139,7 @@ public:
     /* update apis */
     //void update_ams(MachineObject* obj);
     void update_all();
+    void update_printer_view();
 
     void update_hms_tag();
     bool Show(bool show);

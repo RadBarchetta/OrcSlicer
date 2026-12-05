@@ -176,12 +176,11 @@ TroubleshootDialog::TroubleshootDialog()
 
     auto data_dir   = boost::filesystem::path(Slic3r::data_dir());
     auto app_config = wxGetApp().app_config;
-    bool is_dark    = app_config->get("dark_color_mode") == "1";
  
     // LEFT SIZER //////////////////////
 
     // HEADER
-    m_logo            = ScalableBitmap(this, is_dark ? "OrcaSlicer_horizontal_dark" : "OrcaSlicer_horizontal_light", 64);
+    m_logo            = ScalableBitmap(this, "OrcSlicer_splash", 64);
     m_header_logo     = new wxStaticBitmap(this, wxID_ANY, m_logo.bmp());
     auto logo_line    = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxSize(-1, FromDIP(2)));
     logo_line->SetBackgroundColour(StateColor::darkModeColorFor(wxColour("#009687")));

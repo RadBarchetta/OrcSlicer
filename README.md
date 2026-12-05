@@ -1,17 +1,22 @@
 <div align="center">
 
 <picture>
-  <img alt="OrcaSlicer logo" src="resources/images/OrcaSlicer.png" width="15%" height="15%">
+  <img alt="Orc Slicer logo" src="resources/images/OrcSlicer_splash.png" width="15%">
 </picture>
 
 <a href="https://trendshift.io/repositories/15552" target="_blank"><img src="https://trendshift.io/api/badge/repositories/15552" alt="OrcaSlicer%2FOrcaSlicer | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
 
 [![GitHub Repo stars](https://img.shields.io/github/stars/OrcaSlicer/OrcaSlicer)](https://github.com/OrcaSlicer/OrcaSlicer/stargazers) [![Build all](https://img.shields.io/github/actions/workflow/status/OrcaSlicer/OrcaSlicer/main_build_status.yml?label=Build%20all)](https://github.com/OrcaSlicer/OrcaSlicer/actions/workflows/build_all.yml)
 
-OrcaSlicer: an open source Next-Gen Slicing Software for Precision 3D Prints.  
-Optimize your prints with ultra-fast slicing, intelligent support generation, and seamless printer compatibility—engineered for perfection.
+Orc Slicer is an open-source fork of OrcaSlicer 2.5.3 with integrated Bambu Lab and Anycubic Device views.
 
-# Official links and community
+# Orc Slicer releases
+
+The Releases page for this fork provides the Windows x64 installer, the Docker image for Linux AMD64, and SHA-256 checksums. See the [Docker setup guide](scripts/docker/README.md) for installation and browser access.
+
+Orc Slicer is licensed under the [GNU Affero General Public License, version 3](LICENSE.txt). The bundled [Anycubic Cloud plugin license](resources/anycubic_cloud/bundled/LICENSE) is included with the source.
+
+# Upstream OrcaSlicer links and community
 
 #### Official Website:
 
@@ -81,7 +86,7 @@ The [wiki](https://www.orcaslicer.com/wiki) aims to provide a detailed explanati
 - **[Access the wiki here](https://www.orcaslicer.com/wiki)**
 - **[Contribute to the wiki](https://www.orcaslicer.com/wiki/how_to_wiki)**
 
-# Download
+# Download upstream OrcaSlicer
 
 ## Stable Release
 
@@ -94,7 +99,7 @@ Windows and macOS release and nightly builds are code signed.
 🌙 **[Download the Latest Nightly Build](https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/nightly-builds)**  
 Explore the latest developments in OrcaSlicer with our nightly builds. Feedback on these versions is highly appreciated.
 
-# How to install
+# How to install upstream OrcaSlicer
 
 ## Windows
 
@@ -244,6 +249,10 @@ Open-source slicing has always been built on a tradition of collaboration and at
 OrcaSlicer began in that same spirit, drawing from BambuStudio, PrusaSlicer, and ideas inspired by CuraSlicer and SuperSlicer. But it has since grown far beyond its origins. Through relentless innovation — introducing advanced calibration tools, precise wall and seam control, tree supports, adaptive slicing, and hundreds of other features — OrcaSlicer has become the most widely used and actively developed open-source slicer in the 3D printing community. Many of its innovations have been adopted by other slicers, making it a driving force for the entire industry.
 
 The OrcaSlicer logo was designed by community member [Justin Levine](https://github.com/jal-co).
+
+## Updating Orc Slicer
+
+The Windows **Launch Orc Slicer.cmd** launcher opens the workspace release with its own profile directory. Direct launches also use a separate Windows profile by default. Orc Slicer disables the upstream application update prompt. To bring upstream changes into Orc Slicer, merge them into the fork, verify the printer integrations, and build the updated fork.
 
 # License
 

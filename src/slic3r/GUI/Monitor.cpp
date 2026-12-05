@@ -1,12 +1,22 @@
+#include <mutex>
 #include "Tab.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/AppConfig.hpp"
+#include "libslic3r/PresetBundle.hpp"
 #include "slic3r/Utils/bambu_networking.hpp"
 #include "slic3r/Utils/NetworkAgent.hpp"
 
 #include "slic3r/GUI/Monitor.hpp"
 #include "slic3r/GUI/Widgets/StateColor.hpp"
+#include <boost/filesystem/path.hpp>
+#include <boost/nowide/fstream.hpp>
+#include <chrono>
+#include <cstdlib>
+#include <exception>
+#include <future>
+#include <string>
 #include <utility>
+#include <vector>
 #include "slic3r/GUI/Field.hpp"
 #include <cstddef>
 #include "slic3r/GUI/SelectMachinePop.hpp"
@@ -33,12 +43,15 @@
 #include <wx/treectrl.h>
 #include <wx/imaglist.h>
 #include <wx/settings.h>
+#include <wx/stattext.h>
 #include <wx/filedlg.h>
 #include <wx/wupdlock.h>
 #include <wx/dataview.h>
 #include <wx/tglbtn.h>
 
 #include "wxExtensions.hpp"
+#include "ProcessRunner.hpp"
+#include "libslic3r/Utils.hpp"
 #include "GUI_App.hpp"
 #include "GUI_ObjectList.hpp"
 #include "Plater.hpp"
@@ -55,6 +68,9 @@
 #include "slic3r/GUI/HMS.hpp"
 #include "slic3r/GUI/I18N.hpp"
 #include "slic3r/GUI/Widgets/Button.hpp"
+#include "slic3r/plugin/PluginDescriptor.hpp"
+#include "slic3r/plugin/PluginManager.hpp"
+#include "slic3r/GUI/KobraCloudPrintHost.hpp"
 
 using json = nlohmann::json;
 
@@ -62,6 +78,204 @@ namespace Slic3r {
 namespace GUI {
 
 #define REFRESH_INTERVAL       1000
+
+namespace {
+
+bool kobra_s1_max_preset_selected()
+{
+    const auto* presets = wxGetApp().preset_bundle;
+    return presets && presets->printers.get_edited_preset().config.opt_string("printer_model") == "Anycubic Kobra S1 Max";
+}
+
+const PluginCapabilityId kobra_cloud_page{
+    PluginCapabilityType::Pages, "Anycubic Cloud", make_local_plugin_key("anycubic_cloud_any")
+};
+
+} // namespace
+
+bool apply_kobra_cloud_print_host(DynamicPrintConfig& config)
+{
+    if (config.opt_string("printer_model") != "Anycubic Kobra S1 Max" ||
+        !config.opt_string("print_host").empty() || wxGetApp().app_config->get_stealth_mode())
+        return false;
+
+    auto& plugins = PluginManager::instance();
+    if (!plugins.get_plugin_capability(kobra_cloud_page))
+        return false;
+    const auto entry = plugins.get_config().get_config(kobra_cloud_page);
+    if (!entry || !entry->config.is_object())
+        return false;
+    const auto key = entry->config.find("bridge_api_key");
+    if (key == entry->config.end() || !key->is_string() || key->get_ref<const std::string&>().empty())
+        return false;
+
+    config.set_key_value("print_host", new ConfigOptionString("127.0.0.1:5766"));
+    config.set_key_value("host_type", new ConfigOptionEnum<PrintHostType>(htOctoPrint));
+    config.set_key_value("printhost_apikey", new ConfigOptionString(key->get<std::string>()));
+    return true;
+}
+
+namespace {
+std::mutex kobra_lan_target_mutex;
+bool kobra_lan_active = false;
+std::string kobra_lan_target;
+}
+
+void set_kobra_lan_print_target(bool active, std::string target)
+{
+    std::lock_guard lock(kobra_lan_target_mutex);
+    kobra_lan_active = active;
+    kobra_lan_target = std::move(target);
+}
+
+std::string kobra_cloud_selected_printer()
+{
+    {
+        std::lock_guard lock(kobra_lan_target_mutex);
+        if (kobra_lan_active)
+            return kobra_lan_target.empty() ? std::string() : "lan:" + kobra_lan_target;
+    }
+    PluginDescriptor plugin;
+    if (!PluginManager::instance().try_get_valid_plugin_descriptor(kobra_cloud_page.plugin_key, plugin))
+        return {};
+    const auto path = boost::filesystem::path(plugin.entry_path).parent_path() / "state.json";
+    boost::nowide::ifstream input(path.string());
+    if (!input)
+        return {};
+    const auto state = json::parse(input, nullptr, false);
+    if (!state.is_object())
+        return {};
+    const auto printer = state.find("printer");
+    if (printer == state.end() || !printer->is_object())
+        return {};
+    const auto model = printer->find("model");
+    const auto id = printer->find("id");
+    if (model == printer->end() || (!(*model == "Anycubic Kobra S1 Max") && !(*model == "Kobra S1 Max")) ||
+        id == printer->end() || !(id->is_number_integer() || id->is_string()))
+        return {};
+    return id->dump();
+}
+
+namespace {
+
+class KobraCloudPanel final : public wxPanel
+{
+public:
+    explicit KobraCloudPanel(wxWindow* parent) : wxPanel(parent), m_timer(this)
+    {
+        const int gap = FromDIP(16);
+        m_fallback = new wxPanel(this);
+        auto* layout = new wxBoxSizer(wxVERTICAL);
+        auto* title = new wxStaticText(m_fallback, wxID_ANY, _L("Anycubic Kobra S1 Max Cloud"));
+        layout->Add(title, 0, wxALL, gap);
+
+        auto* setup = new wxStaticText(m_fallback, wxID_ANY,
+            _L("Install and activate anycubic_cloud_any.py in Plugins to use the cloud dashboard."));
+        layout->Add(setup, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, gap);
+        m_refresh = new wxButton(m_fallback, wxID_ANY, _L("Refresh cloud status"));
+        layout->Add(m_refresh, 0, wxLEFT | wxRIGHT | wxBOTTOM, gap);
+        m_status = new wxStaticText(m_fallback, wxID_ANY, _L("Refresh to check the printer on your Anycubic account."));
+        layout->Add(m_status, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, gap);
+        m_fallback->SetSizer(layout);
+        auto* host_layout = new wxBoxSizer(wxVERTICAL);
+        host_layout->Add(m_fallback, 1, wxEXPAND);
+        SetSizer(host_layout);
+
+        m_refresh->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { refresh_status(); });
+        Bind(wxEVT_TIMER, [this](wxTimerEvent&) { show_result(); }, m_timer.GetId());
+    }
+
+    void update_dashboard(bool active)
+    {
+        auto* frame = wxGetApp().mainframe;
+        if (!frame)
+            return;
+        if (!active)
+            frame->plugin_pages().unmount_page(kobra_cloud_page, *this);
+        const bool mounted = active && frame->plugin_pages().mount_page(kobra_cloud_page, *this);
+        if (m_fallback->Show(!mounted))
+            Layout();
+    }
+
+private:
+    void refresh_status()
+    {
+        if (m_request.valid())
+            return;
+
+        const char* python = std::getenv("SCHNITTSLICER_ANYCUBIC_PYTHON");
+        if (!python || !*python) {
+            m_status->SetLabel(_L("Set SCHNITTSLICER_ANYCUBIC_PYTHON to the Python 3.13 environment for the cloud client."));
+            Layout();
+            return;
+        }
+
+        try {
+            const auto script = (boost::filesystem::path(resources_dir()) / "anycubic_cloud" / "status.py").string();
+            m_request = std::async(std::launch::async, ProcessRunner::run_sync, std::string(python),
+                                   std::vector<std::string>{"-I", script});
+        } catch (const std::exception&) {
+            m_status->SetLabel(_L("Could not start the Anycubic cloud client."));
+            return;
+        }
+        m_refresh->Disable();
+        m_status->SetLabel(_L("Contacting Anycubic Cloud…"));
+        m_timer.Start(100);
+    }
+
+    void show_result()
+    {
+        if (!m_request.valid() || m_request.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return;
+
+        m_timer.Stop();
+        m_refresh->Enable();
+        wxString label = _L("Could not retrieve the printer status from Anycubic Cloud.");
+        try {
+            const auto result = m_request.get();
+            if (result.exit_code == 0) {
+                const auto response = json::parse(result.stdout_output);
+                const auto status = response.at("status").get<std::string>();
+                if (status == "configuration_required")
+                    label = _L("Set SCHNITTSLICER_ANYCUBIC_CONFIG to your Anycubic cloud configuration file.");
+                else if (status == "dependency_missing")
+                    label = _L("Install the Anycubic cloud client in the configured Python environment.");
+                else if (status == "credentials_rejected")
+                    label = _L("Anycubic Cloud rejected the supplied credentials.");
+                else if (status == "missing_printer")
+                    label = _L("This Anycubic account has no Kobra S1 Max.");
+                else if (status == "ok") {
+                    wxString details;
+                    for (const auto& printer : response.at("printers")) {
+                        const auto name = wxString::FromUTF8(printer.at("name").get<std::string>());
+                        const auto& nozzle = printer.at("nozzle");
+                        const auto& bed = printer.at("bed");
+                        const auto nozzle_label = nozzle.is_number() ? wxString::Format(_L("%.1f °C"), nozzle.get<double>()) : _L("Unavailable");
+                        const auto bed_label = bed.is_number() ? wxString::Format(_L("%.1f °C"), bed.get<double>()) : _L("Unavailable");
+                        if (!details.empty())
+                            details += "\n\n";
+                        details += wxString::Format(_L("%s\nNozzle temperature: %s\nBed temperature: %s"),
+                                                    name, nozzle_label, bed_label);
+                    }
+                    if (!details.empty())
+                        label = details;
+                }
+            }
+        } catch (const std::exception&) {
+            // Do not display raw output because cloud errors can include account data.
+        }
+        m_status->SetLabelText(label);
+        Layout();
+    }
+
+    wxPanel* m_fallback;
+    wxButton* m_refresh;
+    wxStaticText* m_status;
+    wxTimer m_timer;
+    std::future<ProcessRunner::SyncResult> m_request;
+};
+
+} // namespace
 
 AddMachinePanel::AddMachinePanel(wxWindow* parent, wxWindowID id, const wxPoint& pos, const wxSize& size, long style, const wxString& name)
     : wxPanel(parent, id, pos, size, style)
@@ -138,6 +352,9 @@ MonitorPanel::MonitorPanel(wxWindow* parent, wxWindowID id, const wxPoint& pos, 
 
     m_main_sizer = new wxBoxSizer(wxHORIZONTAL);
     m_main_sizer->Add(m_tabpanel, 1, wxEXPAND | wxLEFT, 0);
+    m_kobra_cloud_panel = new KobraCloudPanel(this);
+    m_kobra_cloud_panel->Hide();
+    m_main_sizer->Add(m_kobra_cloud_panel, 1, wxEXPAND);
     SetSizerAndFit(m_main_sizer);
 
     init_timer();
@@ -301,10 +518,20 @@ void MonitorPanel::on_timer(wxTimerEvent& event)
     // MediaPlayCtrl may yield the event loop while it joins its camera worker
     // during window teardown. Do not let a queued monitor refresh touch panels
     // that are already being destroyed.
-    if (!wxGetApp().is_closing() && update_flag) {
+    if (!wxGetApp().is_closing() && update_flag)
+        update_printer_view();
+}
+
+void MonitorPanel::update_printer_view()
+{
+    const bool kobra = kobra_s1_max_preset_selected();
+    const bool changed = m_kobra_cloud_panel->Show(kobra);
+    m_tabpanel->Show(!kobra);
+    static_cast<KobraCloudPanel*>(m_kobra_cloud_panel)->update_dashboard(kobra);
+    if (changed)
+        Layout();
+    if (!kobra)
         update_all();
-        //Layout();
-    }
 }
 
 void MonitorPanel::on_select_printer(wxCommandEvent& event)
@@ -470,7 +697,12 @@ bool MonitorPanel::Show(bool show)
         m_refresh_timer->Stop();
         m_refresh_timer->SetOwner(this);
         m_refresh_timer->Start(REFRESH_INTERVAL);
-        if (update_flag) { update_all(); }
+        // Mounting the plugin changes the notebook's tab list. Wait until the
+        // notebook finishes selecting Device before changing its other tabs.
+        CallAfter([this] {
+            if (!wxGetApp().is_closing() && update_flag && IsShownOnScreen())
+                update_printer_view();
+        });
 
         if (dev) {
             //set a default machine when obj is null
