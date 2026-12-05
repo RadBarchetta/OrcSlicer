@@ -9,6 +9,7 @@
 [![GitHub Repo stars](https://img.shields.io/github/stars/OrcaSlicer/OrcaSlicer)](https://github.com/OrcaSlicer/OrcaSlicer/stargazers) [![Build all](https://img.shields.io/github/actions/workflow/status/OrcaSlicer/OrcaSlicer/main_build_status.yml?label=Build%20all)](https://github.com/OrcaSlicer/OrcaSlicer/actions/workflows/build_all.yml)
 
 Orc Slicer is an open-source fork of OrcaSlicer 2.5.3 with integrated Bambu Lab and Anycubic Device views.
+We thank the OrcaSlicer contributors for the foundation and Quantum Coders for contributing the Anycubic Cloud plugin used in the Kobra Device tab. Orc Slicer was developed with extensive use of OpenAI's ChatGPT for coding, debugging, and testing.
 
 # Orc Slicer releases
 
