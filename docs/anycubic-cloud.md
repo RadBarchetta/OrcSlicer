@@ -44,4 +44,4 @@ Select the Kobra S1 Max preset, open **Device → LAN Printer**, enter the print
 
 The LAN handshake needs `pyaes==1.6.1` in Orc Slicer's shared Python packages alongside the cloud plugin's `paho-mqtt` dependency. On another installation, use the bundled uv and Python to install it into the profile's `python/packages/cp312` folder. The established LAN protocol uses a printer-supplied credential handshake and a self-signed MQTT certificate. Orc counts on the private network for device identity and keeps the exchange on the entered address.
 
-Run the local unit checks with `python scripts/test_anycubic_lan.py`.
+Run the local unit checks with `python scripts/test_anycubic_lan.py` and `python scripts/test_anycubic_cloud.py`.

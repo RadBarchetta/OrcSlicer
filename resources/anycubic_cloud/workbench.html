@@ -405,6 +405,12 @@
     stats.prints.parentElement.hidden = lanActive;
     for (const value of Object.values(stats)) value.textContent = '—';
   }
+  // A failed refresh keeps the last totals.
+  function showLifetimeStats(totals) {
+    if (Number.isFinite(totals.print_hours)) stats.hours.textContent = totals.print_hours.toFixed(1) + ' h';
+    if (Number.isFinite(totals.filament_kg)) stats.filament.textContent = totals.filament_kg.toFixed(1) + ' kg';
+    if (Number.isInteger(totals.print_count)) stats.prints.textContent = totals.print_count;
+  }
   function showJobStats(print) {
     const minutes = Math.floor(print.elapsed);
     stats.hours.textContent = print.elapsed > 0 ?
@@ -1320,6 +1326,7 @@
         finishDevice('Waiting for printer details…', message.action === 'schnitt_device_motion');
         return;
       }
+      if (!lanActive && message.action === 'schnitt_device_info') showLifetimeStats(message);
       if (message.status === 'ok') {
         selectedPrinter = typeof message.printer_id === 'number' ? message.printer_id : null;
         detailControl = message.control_telemetry || {};
@@ -1341,11 +1348,6 @@
         ).join(' / ');
         showDeviceSlide();
         for (const key of Object.keys(identifiers)) identifiers[key].textContent = message[key] || '—';
-        if (!lanActive) {
-          stats.hours.textContent = Number.isFinite(message.print_hours) ? message.print_hours.toFixed(1) + ' h' : '—';
-          stats.filament.textContent = Number.isFinite(message.filament_kg) ? message.filament_kg.toFixed(1) + ' kg' : '—';
-          stats.prints.textContent = Number.isInteger(message.print_count) ? message.print_count : '—';
-        }
         const coordinates = message.coordinates;
         if (coordinates && message.action === 'schnitt_device_motion')
           motionStatus.textContent = ['x', 'y', 'z'].filter(axis => Number.isFinite(coordinates[axis]))
