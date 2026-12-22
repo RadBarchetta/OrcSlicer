@@ -36,7 +36,7 @@
   .schnitt-workbench .workbench-camera h2,
   .schnitt-workbench .workbench-camera .card { color: #fff; }
   .schnitt-workbench .workbench-camera .muted { color: #c3c9cd; }
-  .schnitt-workbench .workbench-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0 0 16px; }
+  .schnitt-workbench .workbench-stats { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; margin: 0 0 16px; }
   .schnitt-workbench .workbench-stats > div { padding: 10px; border-radius: 9px; background: color-mix(in srgb, var(--orca-fg, #222) 5%, var(--orca-bg, #fff)); }
   .schnitt-workbench .workbench-stats dt { font-size: 12px; }
   .schnitt-workbench .workbench-stats dd { margin: 4px 0 0; font-size: 17px; font-weight: 600; }
@@ -135,6 +135,7 @@
   .schnitt-workbench .workbench-panel .card { margin: 0 !important; }
   .schnitt-workbench .workbench-panel > .card { padding: 0; border: 0; background: transparent; }
   .schnitt-workbench .workbench-panel > .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .schnitt-workbench #btnStopPrint { color: var(--orca-accent-fg, #fff); background: var(--orca-accent, #009688); }
   .schnitt-workbench .workbench-overview > .cards { margin: 0 0 12px; }
   .schnitt-workbench .workbench-control > .cards { margin: 0 0 12px; }
   .schnitt-workbench .workbench-panel .value { font-size: clamp(18px, 2vw, 26px); }
@@ -381,6 +382,7 @@
       cloudPanel.hidden = lanActive;
       lanPanel.hidden = !lanActive;
       lanStatus.textContent = '';
+      labelStats();
       modes.forEach((tab, i) => tab.setAttribute('aria-pressed', String(i === index)));
       postNative?.({type: 'schnitt_device_info', transport: lanActive ? 'lan' : 'cloud', operation: 'mode'});
       if (lanActive && lanHost.value) sendDevice({type: 'schnitt_device_info'});
@@ -397,6 +399,18 @@
   };
   const overview = moveSection(workbench, job, false, 'overview', 'Print Overview');
   const stats = readouts(overview, {hours: 'Total time', filament: 'Filament used', prints: 'Print count'}, 'workbench-stats');
+  // LAN firmware has no lifetime totals, so these tiles describe the current job there.
+  function labelStats() {
+    stats.hours.previousElementSibling.textContent = lanActive ? 'Elapsed time' : 'Total time';
+    stats.prints.parentElement.hidden = lanActive;
+    for (const value of Object.values(stats)) value.textContent = '—';
+  }
+  function showJobStats(print) {
+    const minutes = Math.floor(print.elapsed);
+    stats.hours.textContent = print.elapsed > 0 ?
+      (minutes >= 60 ? Math.floor(minutes / 60) + 'h ' : '') + minutes % 60 + (minutes >= 60 ? 'm' : ' min') : '—';
+    stats.filament.textContent = print.filament_mm > 0 ? (print.filament_mm / 1000).toFixed(1) + ' m' : '—';
+  }
   const printActivity = byId('progress').closest('.card').querySelector('.label');
   const printState = byId('printState');
   const layer = byId('layer');
@@ -1327,9 +1341,11 @@
         ).join(' / ');
         showDeviceSlide();
         for (const key of Object.keys(identifiers)) identifiers[key].textContent = message[key] || '—';
-        stats.hours.textContent = Number.isFinite(message.print_hours) ? message.print_hours.toFixed(1) + ' h' : '—';
-        stats.filament.textContent = Number.isFinite(message.filament_kg) ? message.filament_kg.toFixed(1) + ' kg' : '—';
-        stats.prints.textContent = Number.isInteger(message.print_count) ? message.print_count : '—';
+        if (!lanActive) {
+          stats.hours.textContent = Number.isFinite(message.print_hours) ? message.print_hours.toFixed(1) + ' h' : '—';
+          stats.filament.textContent = Number.isFinite(message.filament_kg) ? message.filament_kg.toFixed(1) + ' kg' : '—';
+          stats.prints.textContent = Number.isInteger(message.print_count) ? message.print_count : '—';
+        }
         const coordinates = message.coordinates;
         if (coordinates && message.action === 'schnitt_device_motion')
           motionStatus.textContent = ['x', 'y', 'z'].filter(axis => Number.isFinite(coordinates[axis]))
@@ -1422,7 +1438,13 @@
     const activity = typeof print.activity === 'string' ? print.activity : '';
     if (printActivity) printActivity.textContent = activity || 'Progress';
     layer.textContent = Number.isInteger(print.layer) && print.total_layers > 0
-      ? (print.layer_estimated ? '~' : '') + print.layer + ' / ' + print.total_layers : '—';
+      ? (print.layer_estimated ? '~' : '') + print.layer + ' / ' + print.total_layers
+      : print.layer > 0 ? print.layer : '—';
+    const remaining = byId('remaining');
+    if (print.remaining_estimated && Number.isFinite(print.remaining)) {
+      remaining.textContent = '~' + remaining.textContent;
+      remaining.title = 'Estimated from the sliced print time and progress.';
+    }
     const name = message.printer?.name;
     if (name !== currentDeviceName || signedIn !== (message.login === true)) {
       currentDeviceName = name;
@@ -1447,6 +1469,7 @@
       heaterLimits = {};
       showMaterials([]);
     }
+    if (lanActive) showJobStats(print);
     const wasMotionAvailable = printerOnline && !jobRunning;
     const wasTelemetryReady = printerOnline && mqttConnected;
     printerOnline = message.printer?.online === true;
