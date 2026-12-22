@@ -1257,6 +1257,9 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
         CachedPosition m_cached_position;
         bool m_wiping;
         bool m_flushing; // mark a section with real flush
+        // Position and seconds of the commented-out flush commands of the current section, see process_commented_flush_line().
+        GCodeReader m_flush_parser;
+        float m_flush_time { 0.0f };
         bool m_virtual_flushing; // mark a section with virtual flush, only for statistics
         bool m_wipe_tower;
         // Current-section SKIPPABLE state. Set by process_tags when inside a SKIPPABLE_* region;
@@ -1645,6 +1648,10 @@ inline constexpr float DEFAULT_FILAMENT_DENSITY = 1.245f;
 
         // BBS: handle delay command. M400 is defined by BBL only
         void process_M400(const GCodeReader::GCodeLine& line);
+
+        // Anycubic: the firmware runs the whole filament change on the T command. Its profiles list the steps as
+        // ";;; <command>" between the flush tags, only so that the slicer can count the time they take.
+        void process_commented_flush_line(const std::string& command);
 
         // Repetier: Store x, y and z position
         void process_M401(const GCodeReader::GCodeLine& line);

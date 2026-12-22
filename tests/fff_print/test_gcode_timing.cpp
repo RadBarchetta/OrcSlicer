@@ -302,6 +302,37 @@ TEST_CASE("Back-to-back tool changes buffer then merge into one tool-change bloc
     REQUIRE_THAT(tc[1], WithinAbs(0.0, 1e-9));
 }
 
+TEST_CASE("Commented-out steps of a firmware filament change add their time to the estimate", "[GCodeTiming][Klipper]")
+{
+    // Anycubic profiles list what the firmware does on the T command as ";;; <command>" between the flush tags.
+    const std::string steps =
+        ";;; M400 P54000 ; =180*300\n"  // 54 s
+        ";;; M400 S6\n"                 // 6 s
+        "T1\n"
+        ";;; G1 X100 Y0 F12000\n"       // 100 mm at 200 mm/s: 0.5 s
+        ";;; G1 Y300\n"                 // 300 mm at the same speed: 1.5 s
+        ";;; G1 E-20 F600\n";           // 20 mm at 10 mm/s: 2 s
+    const bool        flushing = GENERATE(true, false);
+    CAPTURE(flushing);
+    auto estimate = [](const std::string &change, GCodeProcessor &processor) {
+        FullPrintConfig config = make_config(0.0, 0.0, 0.0);
+        config.gcode_flavor.value = gcfKlipper;
+        const std::string gcode = "M83\nT0\n;TYPE:Outer wall\nG1 X100 Y0 Z0.2 F6000\nG1 X0 Y0 E5\n" + change +
+            "G1 X50 Y0\nG1 X50 Y50 E5\nG1 X0 Y50 E5\n";
+        run_processor(processor, config, gcode.c_str(), false);
+        return processor.get_time(PrintEstimatedStatistics::ETimeMode::Normal);
+    };
+
+    GCodeProcessor plain, commented;
+    const double   baseline = estimate("T1\n", plain);
+    const double   time     = estimate(flushing ? "; FLUSH_START\n" + steps + "; FLUSH_END\n" : steps, commented);
+
+    // The first commented move starts where the head was left, at X0 Y0. Outside the flush tags they are plain comments.
+    CHECK_THAT(time - baseline, WithinAbs(flushing ? 64.0 : 0.0, 1e-2));
+    // Nothing is drawn or extruded for the commented steps.
+    CHECK(commented.get_result().moves.size() == plain.get_result().moves.size());
+}
+
 TEST_CASE("Trailing tool change at end of file is drained, not dropped", "[GCodeTiming]")
 {
     // A tool change is the last line of the file, with only its single artificial block
