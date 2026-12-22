@@ -3741,6 +3741,8 @@ void GCodeProcessor::reset()
     m_cached_position.reset();
     m_wiping = false;
     m_flushing = false;
+    m_flush_parser.reset();
+    m_flush_time = 0.0f;
     m_virtual_flushing = false;
     m_wipe_tower = false;
     // reset SKIPPABLE tracking + the collected ranges (stored on the member; see run_post_process).
@@ -4233,6 +4235,9 @@ void GCodeProcessor::process_gcode_line(const GCodeReader::GCodeLine& line, bool
                     });
                 m_command_processor.process_comand(new_line.cmd(), new_line);
             }
+            else if (m_flushing && boost::starts_with(comment_content, ";; ")) {
+                process_commented_flush_line(comment_content.substr(3));
+            }
             else {
                 // Process tags embedded into comments. Tag comments always start at the start of a line
                 // with a comment and continue with a tag without any whitespace separator.
@@ -4533,12 +4538,19 @@ void GCodeProcessor::process_tags(const std::string_view comment, bool producers
     //BBS: flush start tag
     if (boost::starts_with(comment, GCodeProcessor::Flush_Start_Tag)) {
         m_flushing = true;
+        m_flush_time = 0.0f;
+        m_flush_parser.x() = static_cast<float>(m_end_position[X]);
+        m_flush_parser.y() = static_cast<float>(m_end_position[Y]);
+        m_flush_parser.z() = static_cast<float>(m_end_position[Z]);
         return;
     }
 
     //BBS: flush end tag
     if (boost::starts_with(comment, GCodeProcessor::Flush_End_Tag)) {
         m_flushing = false;
+        if (m_flush_time > 0.0f)
+            simulate_st_synchronize(m_flush_time);
+        m_flush_time = 0.0f;
         return;
     }
 
@@ -7023,6 +7035,25 @@ void GCodeProcessor::process_M400(const GCodeReader::GCodeLine& line)
     if (m_skip_end_gcode_delays && has_delay)
         return;
     simulate_st_synchronize(value_s);
+}
+
+void GCodeProcessor::process_commented_flush_line(const std::string& command)
+{
+    m_flush_parser.parse_line(command, [this](const GCodeReader& reader, const GCodeReader::GCodeLine& line) {
+        if (line.cmd_is("M400")) {
+            float value_s = 0.0f;
+            float value_p = 0.0f;
+            line.has_value('S', value_s);
+            line.has_value('P', value_p);
+            m_flush_time += value_s + value_p * 0.001f;
+        } else if (line.cmd_is("G1") && line.new_F(reader) > 0.0f) {
+            float distance = std::hypot(line.dist_XY(reader), line.dist_Z(reader));
+            // The extruder distances are relative.
+            if (distance == 0.0f && line.has_e())
+                distance = std::abs(line.e());
+            m_flush_time += distance / (line.new_F(reader) * MMMIN_TO_MMSEC);
+        }
+    });
 }
 
 void GCodeProcessor::process_M401(const GCodeReader::GCodeLine& line)
