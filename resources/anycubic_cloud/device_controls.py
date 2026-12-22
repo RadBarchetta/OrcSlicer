@@ -941,10 +941,100 @@ def restore_lan_printer(page):
     api["threading"].Thread(target=retry, name="orc-kobra-lan-reconnect", daemon=True).start()
 
 
+def is_kobra_s1_max(printer):
+    model = str(printer.get("model") or "").strip().casefold()
+    return api["_as_int"](printer.get("machine_type")) == 20029 or model in {
+        "anycubic kobra s1 max", "kobra s1 max",
+    }
+
+
+def cloud_filament_slots():
+    state = api["STATE"]
+    with state.lock:
+        printer = dict(state.printer or {})
+        token = state.workbench_token if state.is_logged_in() else None
+    printer_id = api["_as_int"](printer.get("id"))
+    if not token or not printer_id or not is_kobra_s1_max(printer):
+        return "select_kobra", {}
+    detail = read_details(printer_id, token)
+    if detail is None:
+        return "failed", {}
+    if api["_as_int"](detail.get("device_status")) != 1:
+        return "offline", {}
+    try:
+        live_boxes = read_live_boxes(state, printer, token)
+    except (OSError, ValueError):
+        live_boxes = None
+    return "ok", {"name": printer.get("name") or printer.get("model"),
+                  "boxes": material_boxes(detail, live_boxes)}
+
+
+def lan_filament_slots(host):
+    with KobraLan(host) as printer:
+        printer.publish("multiColorBox", "getInfo", {})
+        reply = printer.collect(5, lambda report: report.get("type") == "multiColorBox" and
+                                report.get("code") == 200 and isinstance(report.get("data"), dict) and
+                                "multi_color_box" in report["data"])
+        if reply is None:
+            return "failed", {}
+        return "ok", {"name": printer.discovery.get("modelName"),
+                      "boxes": material_boxes({}, box_entries(reply["data"]["multi_color_box"]))}
+
+
+def dispatch_filament_sync(page, message):
+    """Answer the Prepare tab with the ACE slots of the printer that the Device page uses."""
+    mode = api.get("_orc_lan_mode")
+    target = api.get("_orc_lan_target")
+    busy_flag = "_schnitt_device_busy" if mode is None else "_schnitt_lan_busy"
+
+    def result(status, **fields):
+        page.post_message({"type": "schnitt_filament_slots", "request": message.get("request"),
+                           "status": status, **fields})
+
+    def work():
+        status, fields, claimed = "failed", {}, False
+        try:
+            # The Device page polls the printer over the same connection.
+            deadline = time.monotonic() + 10
+            while getattr(page, busy_flag, False):
+                if time.monotonic() >= deadline:
+                    status = "busy"
+                    return
+                time.sleep(0.1)
+            setattr(page, busy_flag, True)
+            claimed = True
+            if mode is None:
+                status, fields = cloud_filament_slots()
+                return
+            host = target[1] if target and target[0] is mode else lan_preferences(page).get("orc_lan_host")
+            if host:
+                status, fields = lan_filament_slots(lan_address(host))
+            else:
+                status = "select_kobra"
+        except PermissionError:
+            status = "permission_required"
+        except (ImportError, ValueError, KeyError, TypeError):
+            status = "failed"
+        except Exception:
+            status = "offline" if mode is not None else "failed"
+        finally:
+            if claimed:
+                setattr(page, busy_flag, False)
+            result(status, **fields)
+
+    try:
+        api["threading"].Thread(target=work, name="orc-kobra-filament-sync", daemon=True).start()
+    except Exception:
+        result("failed")
+
+
 def dispatch(page, message):
     state = api["STATE"]
     action = message["type"]
     install_lan_print_bridge()
+    if action == "schnitt_filament_sync":
+        dispatch_filament_sync(page, message)
+        return
     if action == "schnitt_device_info" and message.get("operation") == "lan_preferences":
         config = lan_preferences(page)
         page.post_message({"type": "schnitt_lan_preferences",
@@ -979,8 +1069,6 @@ def dispatch(page, message):
         signed_in = state.is_logged_in()
 
     printer_id = api["_as_int"](printer.get("id"))
-    model_id = api["_as_int"](printer.get("machine_type"))
-    model = str(printer.get("model") or "").strip().casefold()
 
     def send_result(status, **fields):
         page.post_message({"type": "schnitt_device_result", "action": action,
@@ -989,9 +1077,7 @@ def dispatch(page, message):
     if getattr(page, "_schnitt_device_busy", False):
         send_result("busy")
         return
-    if not signed_in or not printer_id or (model_id != 20029 and model not in {
-        "anycubic kobra s1 max", "kobra s1 max",
-    }):
+    if not signed_in or not printer_id or not is_kobra_s1_max(printer):
         send_result("select_kobra")
         return
 

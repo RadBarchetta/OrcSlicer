@@ -10,6 +10,7 @@
 #include "GUI_Factories.hpp"
 #include "GUI_ObjectList.hpp"
 #include "I18N.hpp"
+#include "KobraCloudPrintHost.hpp"
 #include "Shortcuts.hpp"
 #include "IMSlider.hpp"
 #include "MainFrame.hpp"
@@ -509,7 +510,7 @@ std::vector<NativeCommand> build_command_catalog()
     add_with_icon("sync_ams", L("Synchronize Filament List from AMS"), L("Printer"), "ams_fila_sync", [](const std::string&) {
         Plater* plater     = wxGetApp().plater();
         DeviceManager* dev = wxGetApp().getDeviceManager();
-        if (dev && dev->get_selected_machine() && plater) {
+        if (plater && (kobra_s1_max_preset_selected() || (dev && dev->get_selected_machine()))) {
             plater->sidebar().sync_ams_list();
             return AppActionRunResult{AppActionRunResult::Level::Success};
         }

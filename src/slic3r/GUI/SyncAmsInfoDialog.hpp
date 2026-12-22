@@ -232,6 +232,8 @@ public:
     bool do_ams_mapping(MachineObject *obj_);
     // Orca: true when a Filament Track Switch is installed and ready (drives the combined dynamic mapping view).
     bool has_selector(MachineObject *obj_) const;
+    // The machine whose filaments are synced
+    MachineObject *source_machine() const;
     void deal_only_exist_ext_spool(MachineObject *obj_);
     void show_thumbnail_page();
     bool get_ams_mapping_result(std::string &mapping_array_str, std::string &mapping_array_str2, std::string &ams_mapping_info);
@@ -254,6 +256,8 @@ public:
         bool use_dialog_pos = false;
         bool first_sync = false;
         bool cancel_text_to_later = false;
+        // The ACE machine to sync from, or null for the printer selected on the Device page
+        MachineObject *machine = nullptr;
     };
     struct SyncResult
     {

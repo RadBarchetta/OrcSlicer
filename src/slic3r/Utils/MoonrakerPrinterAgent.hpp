@@ -17,7 +17,7 @@
 #include <nlohmann/json.hpp>
 #include <vector>
 
-namespace Slic3r { class ICloudServiceAgent; }
+namespace Slic3r { class ICloudServiceAgent; class MachineObject; }
 
 namespace Slic3r {
 
@@ -77,6 +77,31 @@ public:
     static std::string safe_array_string(const nlohmann::json& arr, int idx);
     static int safe_array_int(const nlohmann::json& arr, int idx);
 
+    // Tray data for AMS payload building
+    struct AmsTrayData {
+        int         slot_index = 0;      // 0-based slot index
+        bool        has_filament = false;
+        std::string tray_type;           // Material type (e.g., "PLA", "ASA")
+        std::string tray_color;          // Raw color (#RRGGBB, 0xRRGGBB, or RRGGBBAA)
+        std::vector<std::string> tray_colors; // Optional: every color of a multi-color spool, in order (same formats).
+                                              // Used when it holds two or more; otherwise tray_color is the only one.
+        bool        colors_gradient = false;  // With tray_colors: blend them as a gradient instead of drawing segments
+        std::string tray_info_idx;       // Filament ID (optional)
+        int         bed_temp = 0;        // Optional
+        int         nozzle_temp = 0;     // Optional
+    };
+
+    // Publish trays on a machine as AMS units and mark it ready for filament sync.
+    // unit_name returns the name shown for a unit, or empty for the AMS Lite name.
+    static void apply_ams_trays(MachineObject&                               machine,
+                                int                                          ams_count,
+                                int                                          max_lane_index,
+                                const std::vector<AmsTrayData>&              trays,
+                                const std::function<std::string(int ams_id)>& unit_name);
+
+    // Map filament type to OrcaFilamentLibrary preset ID for AMS sync compatibility
+    static std::string map_filament_type_to_generic_id(const std::string& filament_type);
+
 protected:
     struct MoonrakerDeviceInfo
     {
@@ -103,20 +128,6 @@ protected:
         std::chrono::milliseconds reconnect_delay{std::chrono::seconds(1)}; // First wait, doubling per consecutive failure up to 32x
         std::chrono::milliseconds storage_check{std::chrono::seconds(30)};  // How often the free space of the gcodes root is re-read
     } ws_timings;
-
-    // Tray data for AMS payload building
-    struct AmsTrayData {
-        int         slot_index = 0;      // 0-based slot index
-        bool        has_filament = false;
-        std::string tray_type;           // Material type (e.g., "PLA", "ASA")
-        std::string tray_color;          // Raw color (#RRGGBB, 0xRRGGBB, or RRGGBBAA)
-        std::vector<std::string> tray_colors; // Optional: every color of a multi-color spool, in order (same formats).
-                                              // Used when it holds two or more; otherwise tray_color is the only one.
-        bool        colors_gradient = false;  // With tray_colors: blend them as a gradient instead of drawing segments
-        std::string tray_info_idx;       // Filament ID (optional)
-        int         bed_temp = 0;        // Optional
-        int         nozzle_temp = 0;     // Optional
-    };
 
     // Build ams JSON and call parser
     void build_ams_payload(int ams_count, int max_lane_index, const std::vector<AmsTrayData>& trays);
@@ -153,9 +164,6 @@ protected:
 
     // Trim whitespace and convert to uppercase
     static std::string trim_and_upper(const std::string& input);
-
-    // Map filament type to OrcaFilamentLibrary preset ID for AMS sync compatibility
-    static std::string map_filament_type_to_generic_id(const std::string& filament_type);
 
 private:
     int handle_request(const std::string& dev_id, const std::string& json_str);
