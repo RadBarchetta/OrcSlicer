@@ -228,6 +228,24 @@ def install_cloud_print_mapping():
             pending.target = None
             pending.mapping = None
 
+    # The cloud numbers each printing phase, including the leveling and feeding steps.
+    api["ACTIVE_PROJECT_STATES"] = set(api["ACTIVE_PROJECT_STATES"]) | set(PRINT_ACTIVITIES) - {2, 3, 12}
+    original_progress = api["_progress_percent"]
+    original_printers = api["get_printers"]
+
+    def progress_percent(payloads):
+        # The plugin reads 1 as the fraction 1.0, which ends the job on screen at 1%.
+        raw = api["_find"](payloads, ["progress", "print_progress", "percent", "percentage", "rate"])
+        return 1.0 if api["_as_float"](raw) == 1 else original_progress(payloads)
+
+    def get_printers():
+        printers = original_printers()
+        api["_orc_printer_list"] = {api["_as_int"](entry.get("id")): entry
+                                    for entry in printers if isinstance(entry, dict)}
+        return printers
+
+    api["_progress_percent"] = progress_percent
+    api["get_printers"] = get_printers
     api["_start_print_body"] = build_body
     api["start_print"] = start
     original_status = api["build_status"]
@@ -339,6 +357,16 @@ def print_totals(base):
         hours = float(duration) / 60 if re.fullmatch(r"\d+(?:\.\d+)?", duration) else None
     used = re.fullmatch(r"(\d+(?:\.\d+)?)\s*kg", str(base.get("material_used") or "").strip(), re.I)
     return hours, float(used[1]) if used else None
+
+
+def lifetime_totals(printer_id, base=None):
+    """Read lifetime totals, using the last printer list for any the details omit."""
+    base = base or {}
+    hours, kilograms = print_totals(base)
+    listed_hours, listed_kilograms = print_totals(api.get("_orc_printer_list", {}).get(printer_id, {}))
+    return {"print_count": api["_as_int"](base.get("print_count")),
+            "print_hours": listed_hours if hours is None else hours,
+            "filament_kg": listed_kilograms if kilograms is None else kilograms}
 
 
 def material_boxes(detail, live_boxes):
@@ -1156,7 +1184,7 @@ def dispatch(page, message):
                 request_chamber_temperature(state, printer)
             detail = read_details(printer_id, token) if not is_temperature or temperature else {}
             if detail is None:
-                post("failed")
+                post("failed", **({} if is_temperature else lifetime_totals(printer_id)))
                 return
             if is_temperature:
                 limits = heater_limits(detail, heater)
@@ -1175,23 +1203,23 @@ def dispatch(page, message):
             base = base if isinstance(base, dict) else {}
             parameter = detail.get("parameter")
             parameter = parameter if isinstance(parameter, dict) else {}
-            hours, kilograms = print_totals(base)
             try:
                 live_boxes = (read_live_boxes(state, printer, token)
                               if api["_as_int"](detail.get("device_status")) == 1 else None)
-            except (OSError, ValueError):
+            except (OSError, RuntimeError, ValueError):
+                # The plugin raises RuntimeError for HTTP errors, such as an order refused during a print.
                 live_boxes = None
             spool = rack_spool(detail, live_boxes)
             post("ok", printer_id=printer_id, model=detail.get("model") or printer.get("model"),
-                 firmware=base.get("firmware_version"), print_count=base.get("print_count"),
-                 print_hours=hours, filament_kg=kilograms, cn=base.get("description"),
+                 firmware=base.get("firmware_version"), cn=base.get("description"),
+                 **lifetime_totals(printer_id, base),
                  control_telemetry=control_telemetry((parameter, detail)),
                  heater_limits={heater: heater_limits(detail, heater) for heater in HEATER_FIELDS},
                  motion_ready=motion_idle(detail, printer),
                  material_boxes=material_boxes(detail, live_boxes),
                  rack={"type": spool.get("type"), "color": spool.get("color")})
         except Exception:
-            post("failed")
+            post("failed", **(lifetime_totals(printer_id) if action == "schnitt_device_info" else {}))
         finally:
             page._schnitt_device_busy = False
             if result is not None:
