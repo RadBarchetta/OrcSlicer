@@ -44,12 +44,14 @@ std::pair<GCodeThumbnailDefinitionsList, ThumbnailErrors> make_and_check_thumbna
 std::pair<GCodeThumbnailDefinitionsList, ThumbnailErrors> make_and_check_thumbnail_list(const ConfigBase &config);
 
 
+// before_begin is written between a thumbnail block's start marker and its "begin" line.
 template<typename WriteToOutput, typename ThrowIfCanceledCallback>
 inline void export_thumbnails_to_file(ThumbnailsGeneratorCallback&                                thumbnail_cb,
                                       int                                                         plate_id,
                                       const std::vector<std::pair<GCodeThumbnailsFormat, Vec2d>>& thumbnails_list,
                                       WriteToOutput                                               output,
-                                      ThrowIfCanceledCallback                                     throw_if_canceled)
+                                      ThrowIfCanceledCallback                                     throw_if_canceled,
+                                      const std::string&                                          before_begin = "\n;\n")
 {
     // Write thumbnails using base64 encoding
     if (thumbnail_cb == nullptr)
@@ -84,7 +86,7 @@ inline void export_thumbnails_to_file(ThumbnailsGeneratorCallback&              
                         encoded.resize(boost::beast::detail::base64::encoded_size(compressed->size));
                         encoded.resize(boost::beast::detail::base64::encode((void *) encoded.data(), (const void *) compressed->data,
                                                                             compressed->size));                        
-                        output((boost::format("\n;\n; %s begin %dx%d %d\n") % compressed->tag() % data.width % data.height % encoded.size())
+                        output((boost::format("%s; %s begin %dx%d %d\n") % before_begin % compressed->tag() % data.width % data.height % encoded.size())
                                    .str()
                                    .c_str());                        
                         while (encoded.size() > max_row_length) {

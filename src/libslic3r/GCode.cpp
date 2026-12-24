@@ -4259,8 +4259,9 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
     // search string for the BTT_TFT label
     bool has_BTT_thumbnail = (thumbnails_value.find("BTT_TFT") != std::string::npos);
 
+    const bool  is_kobra_s1_max = print.config().printer_model.value == "Anycubic Kobra S1 Max";
     std::string anycubic_paint_info;
-    if (print.config().printer_model.value == "Anycubic Kobra S1 Max") {
+    if (is_kobra_s1_max) {
         auto paints = nlohmann::json::array();
         const auto& colors = print.config().filament_colour.values;
         const auto& materials = print.config().filament_type.values;
@@ -4375,9 +4376,18 @@ void GCode::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGenerato
                 throw Slic3r::ExportError(error_str);
             }
 
+            // The Kobra S1 Max warns that the file is missing necessary commands (code 10133) unless it finds a 512x512
+            // thumbnail next to the one for its screen, and no other lines at the start of a thumbnail block.
+            const Vec2d kobra_thumbnail_size(512, 512);
+            if (is_kobra_s1_max && std::none_of(thumbnails.begin(), thumbnails.end(), [&kobra_thumbnail_size](const auto& thumbnail) {
+                    return thumbnail.second == kobra_thumbnail_size;
+                }))
+                thumbnails.emplace_back(GCodeThumbnailsFormat::PNG, kobra_thumbnail_size);
+
             if (!thumbnails.empty())
                 GCodeThumbnails::export_thumbnails_to_file(
-                    thumbnail_cb, print.get_plate_index(), thumbnails, [&file](const char* sz) { file.write(sz); }, [&print]() { print.throw_if_canceled(); });
+                    thumbnail_cb, print.get_plate_index(), thumbnails, [&file](const char* sz) { file.write(sz); },
+                    [&print]() { print.throw_if_canceled(); }, is_kobra_s1_max ? "" : "\n;\n");
         }
     }
 
