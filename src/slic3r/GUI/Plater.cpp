@@ -87,6 +87,7 @@
 #include "slic3r/GUI/CalibrationWizard.hpp"
 #include "slic3r/GUI/Monitor.hpp"
 #include "slic3r/GUI/KobraCloudPrintHost.hpp"
+#include "slic3r/GUI/KobraFilamentSync.hpp"
 #include <slic3r/plugin/PluginDescriptor.hpp>
 #include <slic3r/plugin/PluginManager.hpp>
 #include <slic3r/plugin/PluginResolver.hpp>
@@ -997,6 +998,8 @@ struct Sidebar::priv
     bool                    is_switching_diameter{false};
     Search::OptionsSearcher     searcher;
     std::string ams_list_device;
+    // The Kobra read by the last filament sync, which the sync dialog keeps using
+    std::unique_ptr<MachineObject> kobra_machine;
 
     priv(Plater *plater) : plater(plater) {}
     ~priv();
@@ -3812,7 +3815,9 @@ void Sidebar::update_all_preset_comboboxes()
     auto p_mainframe = wxGetApp().mainframe;
     auto cfg = preset_bundle.printers.get_edited_preset().config;
     const bool use_printer_agents = wxGetApp().app_config->get_bool("use_printer_agents");
-    const bool use_kobra_cloud_tab = cfg.opt_string("printer_model") == "Anycubic Kobra S1 Max";
+    const bool use_kobra_cloud_tab = kobra_s1_max_preset_selected();
+    p->m_bpButton_ams_filament->SetToolTip(use_kobra_cloud_tab ? _L("Synchronize filament list from ACE") :
+                                                                _L("Synchronize filament list from AMS"));
     const bool use_native_device_tab = preset_bundle.use_bbl_device_tab() || use_printer_agents || use_kobra_cloud_tab;
 
     if (preset_bundle.use_bbl_network()) {
@@ -3830,7 +3835,7 @@ void Sidebar::update_all_preset_comboboxes()
 
         // ORCA: show/hide sync-ams button based on filament sync mode
         auto agent = wxGetApp().getAgent();
-        if (agent && agent->get_filament_sync_mode() != FilamentSyncMode::none)
+        if (use_kobra_cloud_tab || (agent && agent->get_filament_sync_mode() != FilamentSyncMode::none))
             p->m_bpButton_ams_filament->Show();
         else
             p->m_bpButton_ams_filament->Hide();
@@ -6104,9 +6109,9 @@ std::map<int, DynamicPrintConfig> Sidebar::build_filament_ams_list(MachineObject
     std::map<int, DynamicPrintConfig> filament_ams_list;
     if (!obj) return filament_ams_list;
 
-    // For pull-mode agents (e.g., HTTP REST API), refresh DevFilaSystem first
+    // For pull-mode agents (e.g., HTTP REST API), refresh DevFilaSystem first. The Kobra's slots were just read.
     auto* agent = wxGetApp().getDeviceManager()->get_agent();
-    if (agent && agent->get_filament_sync_mode() == FilamentSyncMode::pull) {
+    if (obj != p->kobra_machine.get() && agent && agent->get_filament_sync_mode() == FilamentSyncMode::pull) {
         if (!agent->fetch_filament_info(obj->get_dev_id())) {
             return filament_ams_list;
         }
@@ -6313,9 +6318,17 @@ void Sidebar::load_ams_list(MachineObject* obj)
 
 void Sidebar::sync_ams_list(bool is_from_big_sync_btn)
 {
+    // The Kobra is reached through the Anycubic plugin instead of a printer agent
+    const bool from_kobra = kobra_s1_max_preset_selected();
+    if (from_kobra) {
+        auto machine = read_kobra_filaments(this);
+        if (!machine)
+            return;
+        p->kobra_machine = std::move(machine);
+    }
     wxBusyCursor cursor;
     // Force load ams list
-    auto obj = wxGetApp().getDeviceManager()->get_selected_machine();
+    auto obj = from_kobra ? p->kobra_machine.get() : wxGetApp().getDeviceManager()->get_selected_machine();
     if (!obj)
         return;
     GUI::wxGetApp().sidebar().load_ams_list(obj);
@@ -6352,7 +6365,7 @@ void Sidebar::sync_ams_list(bool is_from_big_sync_btn)
         p->plater->pop_warning_and_go_to_device_page("", Plater::PrinterWarningType::EMPTY_FILAMENT, _L("Sync printer information"));
         return;
     }
-    if (!wxGetApp().plater()->is_same_printer_for_connected_and_selected()) {
+    if (!from_kobra && !wxGetApp().plater()->is_same_printer_for_connected_and_selected()) {
         return;
     }
     std::string ams_filament_ids = wxGetApp().app_config->get("ams_filament_ids", p->ams_list_device);
@@ -6364,6 +6377,7 @@ void Sidebar::sync_ams_list(bool is_from_big_sync_btn)
     SyncAmsInfoDialog::SyncInfo temp_info;
     temp_info.use_dialog_pos = false;
     temp_info.cancel_text_to_later = is_from_big_sync_btn;
+    temp_info.machine = from_kobra ? obj : nullptr;
     if (m_sync_dlg == nullptr) {
         m_sync_dlg = new SyncAmsInfoDialog(this, temp_info);
     } else {

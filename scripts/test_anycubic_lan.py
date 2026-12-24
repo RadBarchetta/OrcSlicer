@@ -242,6 +242,98 @@ class TestKobraLan(TestCase):
             printer.job_action("stop")
         printer.command.assert_not_called()
 
+    def run_filament_sync(self, api, message, **page_fields):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        page = SimpleNamespace(post_message=Mock(), get_config=lambda: "{}", **page_fields)
+        # Runs the worker on the calling thread.
+        run = lambda target, **_kwargs: SimpleNamespace(start=target)
+        with patch.dict(scope["api"], {"threading": SimpleNamespace(Thread=run), **api}):
+            scope["dispatch_filament_sync"](page, message)
+        page.post_message.assert_called_once()
+        return page, page.post_message.call_args.args[0]
+
+    def test_filament_sync_reads_the_ace_slots_over_lan(self):
+        from unittest.mock import patch
+
+        mode = object()
+        report = {"type": "multiColorBox", "action": "getInfo", "code": 200, "data": {"multi_color_box": [
+            {"id": 0, "status": 1, "slots": [
+                {"index": 0, "type": "PETG", "color": [0, 0, 0]},
+                {"index": 1, "type": "", "color": [0, 0, 0]},
+            ]},
+        ]}}
+
+        class Printer(scope["KobraLan"]):
+            def __enter__(self):
+                self.discovery = {"modelName": "Kobra S1 Max"}
+                return self
+
+            def __exit__(self, *_args):
+                pass
+
+            def publish(self, kind, action, data):
+                assert (self.host, kind, action) == ("192.168.4.23", "multiColorBox", "getInfo")
+                self.enqueue({"type": "multiColorBox", "code": 200, "data": {"loaded_slot": 1}})
+                self.enqueue(report)
+
+        with patch.dict(scope, {"KobraLan": Printer}):
+            page, reply = self.run_filament_sync(
+                {"_orc_lan_mode": mode, "_orc_lan_target": (mode, "192.168.4.23")}, {"request": 7})
+        self.assertEqual((reply["type"], reply["request"], reply["status"], reply["name"]),
+                         ("schnitt_filament_slots", 7, "ok", "Kobra S1 Max"))
+        self.assertEqual(reply["boxes"][0]["slots"], [
+            {"index": 0, "material": "PETG", "color": [0, 0, 0]},
+            {"index": 1, "material": "", "color": [0, 0, 0]},
+        ])
+        self.assertFalse(page._schnitt_lan_busy)
+
+    def test_filament_sync_reports_why_no_slots_were_read(self):
+        from unittest.mock import patch
+
+        mode = object()
+        _, reply = self.run_filament_sync({"_orc_lan_mode": mode}, {"request": 1})
+        self.assertEqual(reply["status"], "select_kobra")
+        for error, status in ((PermissionError(), "permission_required"), (OSError(), "offline"),
+                              (ValueError(), "failed")):
+            with self.subTest(status=status), patch.dict(scope, {"KobraLan": Mock(side_effect=error)}):
+                page, reply = self.run_filament_sync(
+                    {"_orc_lan_mode": mode, "_orc_lan_target": (mode, "192.168.4.23")}, {"request": 2})
+                self.assertEqual(reply["status"], status)
+                self.assertFalse(page._schnitt_lan_busy)
+
+    def test_filament_sync_leaves_another_requests_busy_flag_alone(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        clock = SimpleNamespace(monotonic=Mock(side_effect=[0, 5, 11]), sleep=Mock())
+        with patch.dict(scope, {"time": clock}):
+            page, reply = self.run_filament_sync({}, {"request": 3}, _schnitt_device_busy=True)
+        self.assertEqual(reply["status"], "busy")
+        self.assertTrue(page._schnitt_device_busy)
+
+    def test_filament_sync_reads_the_ace_slots_from_the_cloud(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        state = SimpleNamespace(lock=nullcontext(), workbench_token="token", is_logged_in=lambda: True,
+                                printer={"id": 5, "machine_type": 20029, "name": "Kobra"})
+        api = {"STATE": state, "_as_int": lambda value: None if value is None else int(value)}
+        detail = {"device_status": 1, "multi_color_box": [
+            {"id": 0, "slots": [{"index": 0, "type": "PLA", "color": [255, 0, 0]}]}]}
+        with patch.dict(scope, {"read_details": lambda *_args: detail, "read_live_boxes": Mock(side_effect=OSError)}):
+            _, reply = self.run_filament_sync(api, {"request": 4})
+            self.assertEqual((reply["status"], reply["name"]), ("ok", "Kobra"))
+            self.assertEqual(reply["boxes"][0]["slots"][0]["material"], "PLA")
+            detail["device_status"] = 2
+            _, reply = self.run_filament_sync(api, {"request": 5})
+            self.assertEqual(reply["status"], "offline")
+            state.printer = {"id": 5, "model": "Kobra 3"}
+            _, reply = self.run_filament_sync(api, {"request": 6})
+            self.assertEqual(reply["status"], "select_kobra")
+
 
 if __name__ == "__main__":
     main()
