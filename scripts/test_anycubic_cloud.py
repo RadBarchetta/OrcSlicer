@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import sys
 import threading
@@ -84,6 +85,64 @@ class TestAnycubicCloud(TestCase):
         self.api["get_printers"]()
         result = self.details(Mock(side_effect=RuntimeError("HTTP 500")))
         self.assertEqual((result["status"], result["print_hours"], result["filament_kg"]), ("failed", 101.5, 3.2))
+
+    def order(self, reply, **message):
+        """Send one Device command to a printer whose live reports come from reply."""
+        sent, callbacks = [], {}
+        service = self.state.mqtt_service = MagicMock()
+        service._topic.return_value = "printer/#"
+        service.client.message_callback_add.side_effect = callbacks.__setitem__
+        self.state.mqtt_connected = True
+
+        def http(_method, path, body=None, **_kwargs):
+            if "printer/info" in path:
+                return {"code": 1, "data": {"id": 7, "device_status": 1, "is_printing": 1}}
+            sent.append(body)
+            topic, data = reply(body) or (None, None)
+            if topic:
+                payload = json.dumps({"code": 200, "data": data})
+                callbacks["printer/" + topic + "/#"](None, None, SimpleNamespace(payload=payload, retain=False))
+            return {"code": 1}
+
+        self.api["_http_json"] = http
+        page = SimpleNamespace(post_message=Mock())
+        event = lambda: SimpleNamespace(set=lambda: flags.append(1), wait=lambda _timeout: bool(flags and flags.pop()))
+        flags = []
+        self.api["threading"] = SimpleNamespace(
+            Thread=lambda target, **_kwargs: SimpleNamespace(start=target), Event=event)
+        self.scope["install_lan_print_bridge"] = Mock()
+        self.scope["dispatch"](page, {"printer_id": 7, **message})
+        return page.post_message.call_args.args[0], sent
+
+    def test_print_speed_goes_to_the_active_job(self):
+        self.api["get_projects"] = Mock(return_value=[{"id": 5, "printer_id": 7, "print_status": 1}])
+        result, sent = self.order(lambda body: ("print", {"settings": body["data"]["settings"]}),
+                                  type="schnitt_device_speed", mode=3)
+        self.assertEqual((result["status"], result["mode"]), ("speed_state", 3))
+        self.assertEqual(sent, [{"order_id": 6, "printer_id": 7, "project_id": 5,
+                                 "data": {"taskid": "5", "settings": {"print_speed_mode": 3}}}])
+        result, _ = self.order(lambda _body: None, type="schnitt_device_speed", mode=1)
+        self.assertEqual(result["status"], "speed_unconfirmed")
+        self.api["get_projects"].return_value = []
+        result, sent = self.order(lambda _body: None, type="schnitt_device_speed", mode=1)
+        self.assertEqual((result["status"], sent), ("speed_no_job", []))
+        self.assertEqual(self.status({"settings": {"print_speed_mode": 1}, "progress": 4})["print"]["speed_mode"], 1)
+
+    def test_nozzle_setting_is_written_and_confirmed(self):
+        installed = {"diameter": "0.4", "material": 1}
+
+        def reply(body):
+            if body["order_id"] == 1253:
+                installed.update(body["data"]["hardware_settings"])
+                return None
+            return "properties", {"hardware_settings": [installed], "head_channel_count": 1}
+
+        result, sent = self.order(reply, type="schnitt_device_nozzle", diameter=0.6, material=2)
+        self.assertEqual((result["status"], result["nozzle"]), ("nozzle_state", {"diameter": 0.6, "material": 2}))
+        self.assertEqual(sent[1], {"order_id": 1253, "printer_id": 7, "data": {
+            "hardware_settings": {"diameter": "0.6", "material": 2}, "head_channel_count": 1}})
+        result, sent = self.order(reply, type="schnitt_device_nozzle", diameter=0.25, material=2)
+        self.assertEqual((result["status"], sent), ("invalid_nozzle", []))
 
 
 if __name__ == "__main__":

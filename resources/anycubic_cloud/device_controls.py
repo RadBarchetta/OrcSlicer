@@ -1,7 +1,7 @@
 """Kobra S1 Max Device controls, LAN transport, and direct-print bridge."""
 
 import json
-from math import isfinite
+from math import inf, isfinite
 import re
 import time
 
@@ -141,6 +141,54 @@ def print_metrics(*reports):
                 metrics[metric] = int(value) if metric in ("layer", "total_layers") else value
                 break
     return metrics
+
+
+PRINT_SPEED_MODES = (1, 2, 3)
+
+
+def print_speed_mode(*reports):
+    """Read the printer's speed mode: 1 is Silent, 2 is Standard and 3 is Sport."""
+    for report in reports:
+        if isinstance(report, dict):
+            for source in (report.get("settings"), report):
+                mode = api["_as_int"](source.get("print_speed_mode")) if isinstance(source, dict) else None
+                if mode in PRINT_SPEED_MODES:
+                    return mode
+    return None
+
+
+# Diameters sold for the Kobra S1 Max by material: 1 is brass and 2 is hardened steel.
+KOBRA_NOZZLES = {1: (0.25, 0.4, 0.6, 0.8), 2: (0.4, 0.6, 0.8)}
+
+
+def reported_property(properties, name):
+    value = properties.get(name) if isinstance(properties, dict) else None
+    return value["value"] if isinstance(value, dict) and "value" in value else value
+
+
+def reported_nozzle(properties):
+    """Read the nozzle that the printer's own settings say is installed."""
+    value = reported_property(properties, "hardware_settings")
+    if isinstance(value, list):
+        value = value[0] if value else None
+    if not isinstance(value, dict):
+        return None
+    diameter, material = api["_as_float"](value.get("diameter")), api["_as_int"](value.get("material"))
+    if diameter is None or not isfinite(diameter) or diameter <= 0:
+        return None
+    return {"diameter": diameter, "material": material}
+
+
+def requested_nozzle(message):
+    diameter, material = message.get("diameter"), message.get("material")
+    if type(material) is not int or type(diameter) not in (int, float) or diameter not in KOBRA_NOZZLES.get(material, ()):
+        return None
+    return {"diameter": diameter, "material": material}
+
+
+def nozzle_payload(nozzle, properties):
+    return {"hardware_settings": {"diameter": str(nozzle["diameter"]), "material": nozzle["material"]},
+            "head_channel_count": api["_as_int"](reported_property(properties, "head_channel_count")) or 0}
 
 
 def sliced_minutes(filename):
@@ -309,6 +357,7 @@ def install_cloud_print_mapping():
         phases = set(PRINT_ACTIVITIES.values()) - {"Printing", "Completed", "Failed"}
         preparing = next((label in phases for report in reports if isinstance(report, dict)
                           if (label := PRINT_STATES.get(str(report.get("state") or "").lower()))), False)
+        status["print"]["speed_mode"] = print_speed_mode(*reports, api["_project_settings"](project), project)
         status["print"].update(print_activity(job.get("active") or status.get("printing") or preparing,
                                               job.get("paused"), *reports, project, printer.get("project"),
                                               status["print"]))
@@ -586,7 +635,8 @@ def request_chamber_temperature(state, printer):
         pass
 
 
-def send_reported_setting(state, printer, token, topic_kind, order, payload, field, expected):
+def send_reported_setting(state, printer, token, topic_kind, order, payload, confirms, timeout=7, **order_fields):
+    """Send a cloud order and wait for a live report whose data satisfies confirms."""
     with state.lock:
         service = state.mqtt_service
         if not state.mqtt_connected or service is None or service.client is None:
@@ -602,8 +652,7 @@ def send_reported_setting(state, printer, token, topic_kind, order, payload, fie
         try:
             report = api["json"].loads(message.payload)
             data = report.get("data")
-            if (report.get("code") in (None, 0, 200) and isinstance(data, dict) and
-                    type(data.get(field)) in (int, float) and data[field] == expected):
+            if report.get("code") in (None, 0, 200) and isinstance(data, dict) and confirms(data):
                 response_ready.set()
         except (ValueError, TypeError, AttributeError):
             pass
@@ -615,13 +664,68 @@ def send_reported_setting(state, printer, token, topic_kind, order, payload, fie
             if (state.printer or {}).get("id") != printer["id"] or not state.is_logged_in():
                 return "select_kobra"
         response = api["_http_json"]("POST", api["SEND_ORDER_PATH"], {
-            "order_id": order, "printer_id": int(printer["id"]), "data": payload,
+            "order_id": order, "printer_id": int(printer["id"]), "data": payload, **order_fields,
         }, token=token, timeout=6)
         if response.get("code") != 1:
             return "failed"
-        return "setting_confirmed" if response_ready.wait(7) else "setting_unconfirmed"
+        return "setting_confirmed" if response_ready.wait(timeout) else "setting_unconfirmed"
     finally:
         client.message_callback_remove(topic)
+
+
+def reports_value(field, expected):
+    return lambda data: type(data.get(field)) in (int, float) and data[field] == expected
+
+
+NOZZLE_READ_INTERVAL = 60
+
+
+def read_cloud_properties(state, printer, token):
+    """Read the nozzle settings over cloud MQTT. The result is empty if the printer does not answer."""
+    properties = {}
+
+    def receive(data):
+        properties.update({key: data[key] for key in ("hardware_settings", "head_channel_count") if key in data})
+        return "hardware_settings" in properties
+
+    send_reported_setting(state, printer, token, "properties", 1252, ["hardware_settings", "head_channel_count"],
+                          receive, timeout=3)
+    api["_orc_cloud_properties"] = (printer["id"], time.monotonic(), properties)
+    return properties
+
+
+def cloud_nozzle(state, printer, token):
+    # Device details refresh every 15 seconds, and the nozzle rarely changes.
+    cached = api.get("_orc_cloud_properties")
+    if cached and cached[0] == printer["id"] and time.monotonic() - cached[1] < NOZZLE_READ_INTERVAL:
+        return reported_nozzle(cached[2])
+    try:
+        return reported_nozzle(read_cloud_properties(state, printer, token))
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def set_cloud_nozzle(state, printer, token, nozzle):
+    detail = read_details(int(printer["id"]), token)
+    if detail is None or not motion_idle(detail, printer):
+        return "nozzle_not_idle"
+    properties = read_cloud_properties(state, printer, token)
+    status = send_reported_setting(state, printer, token, "properties", 1253, nozzle_payload(nozzle, properties),
+                                   lambda data: reported_nozzle(data) == nozzle)
+    if status == "setting_unconfirmed" and reported_nozzle(read_cloud_properties(state, printer, token)) == nozzle:
+        status = "setting_confirmed"
+    api.pop("_orc_cloud_properties", None)
+    return status
+
+
+def set_cloud_speed(state, printer, token, mode):
+    project = api["find_active_project"](api["get_projects"](), printer["id"])
+    project_id = api["_as_int"](project.get("id")) if project else None
+    if project_id is None:
+        return "speed_no_job"
+    return send_reported_setting(
+        state, printer, token, "print", 6, {"taskid": str(project_id), "settings": {"print_speed_mode": mode}},
+        lambda data: print_speed_mode(data) == mode, project_id=project_id)
 
 
 def heater_limits(detail, heater):
@@ -1007,6 +1111,9 @@ def set_lan_mode(page, enabled):
     mode = object() if enabled else None
     api["_orc_lan_mode"] = mode
     api["_orc_lan_target"] = None
+    if enabled:
+        last = lan_preferences(page).get("orc_lan_last_print")
+        api["_orc_lan_last_print"] = last if isinstance(last, dict) else {}
     api["_orc_lan_status"] = lan_status() if enabled else None
     page.post_message({"type": "schnitt_print_target", "lan": enabled})
     return mode
@@ -1099,6 +1206,19 @@ def dispatch(page, message):
     is_temperature = action == "schnitt_device_temperature"
     is_motion = action == "schnitt_device_motion"
     is_ace = action == "schnitt_device_ace"
+    is_speed = action == "schnitt_device_speed"
+    is_nozzle = action == "schnitt_device_nozzle"
+    nozzle = requested_nozzle(message) if is_nozzle else None
+    speed_mode = message.get("mode")
+    if (is_speed or is_nozzle) and message.get("printer_id") != printer_id:
+        send_result("select_kobra")
+        return
+    if is_speed and (type(speed_mode) is not int or speed_mode not in PRINT_SPEED_MODES):
+        send_result("invalid_speed")
+        return
+    if is_nozzle and nozzle is None:
+        send_result("invalid_nozzle")
+        return
     ace = ace_order(message) if is_ace else None
     if is_ace and (ace is None or message.get("printer_id") != printer_id):
         send_result("invalid_ace")
@@ -1150,7 +1270,7 @@ def dispatch(page, message):
                     return
                 token = state.workbench_token
                 online = api["_as_int"](selected.get("device_status")) == 1
-            if not token or ((is_light or is_fan or is_temperature or is_motion or is_ace) and not online):
+            if not token or (action != "schnitt_device_info" and not online):
                 post("offline")
                 return
             if is_light:
@@ -1159,9 +1279,17 @@ def dispatch(page, message):
                 return
             if is_fan:
                 field = FAN_FIELDS[fan]
-                status = send_reported_setting(state, printer, token, "fan", "1221", {field: speed}, field, speed)
+                status = send_reported_setting(state, printer, token, "fan", "1221", {field: speed},
+                                               reports_value(field, speed))
                 post({"setting_confirmed": "fan_state", "setting_unconfirmed": "fan_unconfirmed",
                       "no_setting_connection": "no_fan_connection"}.get(status, status), fan=fan, speed=speed)
+                return
+            if is_speed or is_nozzle:
+                name, value = ("speed", {"mode": speed_mode}) if is_speed else ("nozzle", {"nozzle": nozzle})
+                status = (set_cloud_speed(state, printer, token, speed_mode) if is_speed else
+                          set_cloud_nozzle(state, printer, token, nozzle))
+                post({"setting_confirmed": name + "_state", "setting_unconfirmed": name + "_unconfirmed",
+                      "no_setting_connection": "no_" + name + "_connection"}.get(status, status), **value)
                 return
             if is_motion:
                 outcome = operate_motion(state, printer, token, movement)
@@ -1194,7 +1322,8 @@ def dispatch(page, message):
                 _, field, kind = HEATER_FIELDS[heater]
                 payload = {"type": kind, "target_nozzle_temp": 0, "target_hotbed_temp": 0}
                 payload[field] = temperature
-                status = send_reported_setting(state, printer, token, "tempature", "1216", payload, field, temperature)
+                status = send_reported_setting(state, printer, token, "tempature", "1216", payload,
+                                               reports_value(field, temperature))
                 post({"setting_confirmed": "temperature_state", "setting_unconfirmed": "temperature_unconfirmed",
                       "no_setting_connection": "no_temperature_connection"}.get(status, status),
                      heater=heater, temperature=temperature)
@@ -1210,12 +1339,13 @@ def dispatch(page, message):
                 # The plugin raises RuntimeError for HTTP errors, such as an order refused during a print.
                 live_boxes = None
             spool = rack_spool(detail, live_boxes)
+            nozzle_reading = cloud_nozzle(state, printer, token) if online else None
             post("ok", printer_id=printer_id, model=detail.get("model") or printer.get("model"),
                  firmware=base.get("firmware_version"), cn=base.get("description"),
                  **lifetime_totals(printer_id, base),
                  control_telemetry=control_telemetry((parameter, detail)),
                  heater_limits={heater: heater_limits(detail, heater) for heater in HEATER_FIELDS},
-                 motion_ready=motion_idle(detail, printer),
+                 motion_ready=motion_idle(detail, printer), nozzle=nozzle_reading,
                  material_boxes=material_boxes(detail, live_boxes),
                  rack={"type": spool.get("type"), "color": spool.get("color")})
         except Exception:
@@ -1388,9 +1518,9 @@ class KobraLan:
             if not isinstance(report, dict):
                 continue
             if report.get("code") == 200 and isinstance(report.get("data"), dict):
-                if report["type"] == "print":
-                    # Progress and settings arrive in separate print reports.
-                    self.reports.setdefault("print", {}).update(report["data"])
+                if report["type"] in ("print", "properties"):
+                    # Progress and settings arrive in separate print reports, and properties one at a time.
+                    self.reports.setdefault(report["type"], {}).update(report["data"])
                 else:
                     self.reports[report["type"]] = report["data"]
             if complete(report):
@@ -1402,15 +1532,22 @@ class KobraLan:
                  "multiColorBox": "getInfo", "axis": "query", "extfilbox": "query"}
         for kind, action in types.items():
             self.publish(kind, action, {})
+        self.publish("properties", "read", ["hardware_settings", "head_channel_count"])
         self.collect(2.5, lambda _report: types.keys() <= self.reports.keys())
         if "info" not in self.reports:
             raise OSError("The printer did not report its LAN status.")
+        if "properties" not in self.reports and self.idle():
+            # Firmware without nozzle settings never answers, so this wait is short.
+            self.collect(0.5, lambda _report: "properties" in self.reports)
         needed = {"progress", "total_layers", "remaining"}
         job = self.reports["info"].get("project")
         if job and not needed <= print_metrics(self.reports.get("print"), job).keys():
             # The printer answers this query only while a job exists.
             self.publish("print", "query", {})
             self.collect(1, lambda _report: needed <= print_metrics(self.reports.get("print"), job).keys())
+
+    def idle(self):
+        return self.reports["info"].get("state") in ("free", "idle")
 
     def snapshot(self):
         info = self.reports["info"]
@@ -1435,6 +1572,8 @@ class KobraLan:
             "firmware": info.get("version"), "cn": self.discovery.get("cn"),
             "state": info.get("state"), "readings": data, "light": lights.get(2),
             "material_boxes": material_boxes({}, boxes),
+            "nozzle": reported_nozzle(self.reports.get("properties")),
+            "speed_mode": print_speed_mode(self.reports.get("print"), job, info),
             "position": position, "rack": rack if isinstance(rack, dict) else {},
             "job": {"id": job.get("task_id", job.get("taskid")), "paused": job_paused,
                     "metrics": print_metrics(self.reports.get("print"), job),
@@ -1497,7 +1636,7 @@ class KobraLan:
     def move(self, message):
         if message.get("direction") == "position":
             return bool(self.position())
-        if self.reports["info"].get("state") not in ("free", "idle"):
+        if not self.idle():
             raise ValueError("The printer must be idle to move an axis.")
         payload = motion_payload(message)
         if payload is None:
@@ -1516,7 +1655,7 @@ class KobraLan:
         return self.command("axis", "move", payload, timeout)
 
     def material_action(self, message):
-        if self.reports["info"].get("state") not in ("free", "idle"):
+        if not self.idle():
             raise ValueError("The printer must be idle for material controls.")
         requested = ace_order(message)
         if not requested:
@@ -1542,12 +1681,34 @@ class KobraLan:
     def command(self, kind, action, data, timeout=5):
         msgid = self.publish(kind, action, data)
         reply = self.collect(timeout, lambda report: report.get("msgid") == msgid and
-                             report.get("type") == kind and report.get("state") in ("done", "success", "failed"))
+                             report.get("type") == kind and report.get("state") in ("done", "success", "updated", "failed"))
         if reply is not None and (reply.get("state") == "failed" or reply.get("code") not in (0, 200)):
             raise ValueError("The printer refused the LAN command.")
         self.reports.clear()
         self.refresh()
         return reply is not None
+
+    def set_speed(self, mode):
+        if type(mode) is not int or mode not in PRINT_SPEED_MODES:
+            raise ValueError("Invalid print speed.")
+        project = self.reports["info"].get("project") or {}
+        if not project or self.idle():
+            raise ValueError("The print speed can only change during a print.")
+        data = {"settings": {"print_speed_mode": mode}}
+        task_id = project.get("task_id", project.get("taskid"))
+        if task_id is not None:
+            data["taskid"] = str(task_id)
+        self.command("print", "update", data)
+        return self.snapshot()["speed_mode"] == mode
+
+    def set_nozzle(self, message):
+        nozzle = requested_nozzle(message)
+        if nozzle is None:
+            raise ValueError("Choose a nozzle made for the Kobra S1 Max.")
+        if not self.idle():
+            raise ValueError("The printer must be idle to change its nozzle setting.")
+        self.command("properties", "write", nozzle_payload(nozzle, self.reports.get("properties")))
+        return self.snapshot()["nozzle"] == nozzle
 
     def set_control(self, operation, name, value):
         if operation == "light" and type(value) is bool:
@@ -1570,6 +1731,34 @@ class KobraLan:
         return reading == value
 
 
+LAST_PRINT_SAVE_INTERVAL = 60
+LAST_PRINT_MAX_GAP = 90
+
+
+def track_last_print(page, host, job):
+    """Remember the elapsed time and filament of the newest LAN job, which the printer drops when it ends."""
+    last = api.get("_orc_lan_last_print") or {}
+    if last.get("host") != host:
+        last = {}
+    now = time.time()
+    if job["active"]:
+        used = {key: job["metrics"][key] for key in ("elapsed", "filament_mm") if key in job["metrics"]}
+        same = (last and not last.get("ended") and (last.get("id"), last.get("name")) == (job["id"], job["name"])
+                and used.get("elapsed", inf) >= last.get("elapsed", 0))
+        save = not same or now - last.get("saved", 0) >= LAST_PRINT_SAVE_INTERVAL
+        last = {**(last if same else {"host": host, "id": job["id"], "name": job["name"]}), **used, "seen": now}
+    elif last and not last.get("ended"):
+        # The job may have run on unseen, for example while Orc Slicer was closed.
+        last = {**last, "ended": True, "partial": now - last["seen"] > LAST_PRINT_MAX_GAP}
+        save = True
+    else:
+        save = False
+    if save:
+        last["saved"] = now
+        lan_preferences(page, orc_lan_last_print=last)
+    api["_orc_lan_last_print"] = last
+
+
 def lan_status(snapshot=None):
     snapshot = snapshot or {}
     readings = snapshot.get("readings", {})
@@ -1577,10 +1766,15 @@ def lan_status(snapshot=None):
     active = job.get("active", False)
     paused = job.get("paused", False)
     online = bool(snapshot)
-    current = {"state": snapshot.get("state"), "activity": job.get("activity")}
+    current = {"state": snapshot.get("state"), "activity": job.get("activity"),
+               "speed_mode": snapshot.get("speed_mode")}
     if active:
         current.update(file=job.get("name"), progress=job.get("progress"))
         fill_print_gaps(current, job.get("metrics", {}))
+    else:
+        last = api.get("_orc_lan_last_print") or {}
+        current.update(elapsed=last.get("elapsed"), filament_mm=last.get("filament_mm"),
+                       last_print_partial=last.get("partial", False))
     return {
         "type": "status", "transport": "lan", "login": True, "monitoring": online,
         "printer": {"name": snapshot.get("model"), "model": snapshot.get("model"), "online": online},
@@ -1625,6 +1819,10 @@ def dispatch_lan(page, message):
                     confirmed = printer.set_control("fan", message.get("fan"), message.get("speed"))
                 elif action == "schnitt_device_temperature":
                     confirmed = printer.set_control("temperature", message.get("heater"), message.get("temperature"))
+                elif action == "schnitt_device_speed":
+                    confirmed = printer.set_speed(message.get("mode"))
+                elif action == "schnitt_device_nozzle":
+                    confirmed = printer.set_nozzle(message)
                 elif action == "schnitt_device_light" and message.get("toggle"):
                     light = printer.snapshot()["light"]
                     if not isinstance(light, bool):
@@ -1649,11 +1847,12 @@ def dispatch_lan(page, message):
                 "motion_ready": snapshot["state"] in ("free", "idle"),
                 "control_telemetry": snapshot["readings"], "material_boxes": snapshot["material_boxes"],
                 "rack": {"type": rack.get("type"), "color": rack.get("color")},
-                "coordinates": snapshot["position"], "confirmed": confirmed,
+                "nozzle": snapshot["nozzle"], "coordinates": snapshot["position"], "confirmed": confirmed,
             }
             if api.get("_orc_lan_mode") is mode:
                 api["_orc_lan_target"] = (mode, host)
                 lan_preferences(page, orc_lan_host=address)
+                track_last_print(page, address, snapshot["job"])
                 page.post_message({"type": "schnitt_print_target", "lan": True, "host": host})
                 api["_orc_lan_status"] = lan_status(snapshot)
                 page.post_message(api["_orc_lan_status"])

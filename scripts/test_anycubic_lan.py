@@ -137,7 +137,11 @@ class TestKobraLan(TestCase):
             except (TypeError, ValueError):
                 return None
 
-        return {"_as_float": as_float, "_find": lambda *_args: None, **extra}
+        def as_int(value):
+            number = as_float(value)
+            return None if number is None else int(number)
+
+        return {"_as_float": as_float, "_as_int": as_int, "_find": lambda *_args: None, **extra}
 
     def lan_print(self, name, project, report=None, **extra):
         from unittest.mock import patch
@@ -241,6 +245,92 @@ class TestKobraLan(TestCase):
         with self.assertRaises(ValueError):
             printer.job_action("stop")
         printer.command.assert_not_called()
+
+    def lan_printer(self, info, properties=None):
+        """A printer that applies commands the way the reports describe them."""
+        printer = scope["KobraLan"]("192.168.4.23")
+        printer.discovery = {}
+        printer.reports = {"info": info, "properties": properties or {}}
+
+        def command(kind, _action, data, timeout=5):
+            if kind == "print":
+                info["print_speed_mode"] = data["settings"]["print_speed_mode"]
+            else:
+                printer.reports["properties"] = {"hardware_settings": [data["hardware_settings"]]}
+            return True
+
+        printer.command = Mock(side_effect=command)
+        return printer
+
+    def test_print_speed_changes_only_during_a_print(self):
+        from unittest.mock import patch
+
+        with patch.dict(scope, {"api": self.job_api()}):
+            printer = self.lan_printer({"state": "busy", "print_speed_mode": 2, "project": {"taskid": -1}})
+            self.assertEqual(scope["lan_status"](printer.snapshot())["print"]["speed_mode"], 2)
+            self.assertTrue(printer.set_speed(3))
+            printer.command.assert_called_once_with(
+                "print", "update", {"taskid": "-1", "settings": {"print_speed_mode": 3}})
+            for mode in (0, 4, True, "2"):
+                with self.subTest(mode=mode), self.assertRaises(ValueError):
+                    printer.set_speed(mode)
+            printer.reports["info"] = {"state": "free", "project": None}
+            with self.assertRaises(ValueError):
+                printer.set_speed(1)
+            self.assertEqual(printer.command.call_count, 1)
+
+    def test_nozzle_changes_only_while_idle(self):
+        from unittest.mock import patch
+
+        with patch.dict(scope, {"api": self.job_api()}):
+            printer = self.lan_printer({"state": "free"}, {
+                "hardware_settings": {"value": [{"diameter": "0.4", "material": 1}]},
+                "head_channel_count": {"value": 1}})
+            self.assertEqual(printer.snapshot()["nozzle"], {"diameter": 0.4, "material": 1})
+            self.assertTrue(printer.set_nozzle({"diameter": 0.6, "material": 2}))
+            printer.command.assert_called_once_with("properties", "write", {
+                "hardware_settings": {"diameter": "0.6", "material": 2}, "head_channel_count": 1})
+            for diameter, material in ((0.25, 2), (0.5, 1), ("0.4", 1), (0.4, True), (0.4, 3)):
+                with self.subTest(diameter=diameter, material=material), self.assertRaises(ValueError):
+                    printer.set_nozzle({"diameter": diameter, "material": material})
+            printer.reports["info"] = {"state": "busy", "project": {"taskid": "-1"}}
+            with self.assertRaises(ValueError):
+                printer.set_nozzle({"diameter": 0.4, "material": 1})
+            self.assertEqual(printer.command.call_count, 1)
+
+    def test_last_print_stays_until_the_next_one_starts(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        stored = {}
+        page = SimpleNamespace(get_config=lambda: json.dumps(stored), post_message=Mock(),
+                               save_config=lambda value: stored.update(json.loads(value)))
+        clock = SimpleNamespace(time=Mock(return_value=1000))
+
+        def poll(at, active, **metrics):
+            clock.time.return_value = at
+            job = {"id": -1, "name": "part.gcode", "active": active, "metrics": metrics}
+            scope["track_last_print"](page, "192.168.4.23", job)
+            shown = scope["lan_status"]({"job": job})["print"]
+            return shown.get("elapsed"), shown.get("filament_mm"), shown.get("last_print_partial")
+
+        with patch.dict(scope, {"api": self.job_api(), "time": clock}):
+            poll(1000, True, elapsed=40, filament_mm=5000)
+            poll(1003, True, elapsed=41, filament_mm=5100)
+            poll(1006, True)
+            self.assertEqual(poll(1009, False), (41, 5100, False))
+            self.assertEqual(poll(9000, False), (41, 5100, False))
+            # An unreachable printer and a restart keep the values too.
+            self.assertEqual(scope["lan_status"]()["print"]["elapsed"], 41)
+            scope["api"].pop("_orc_lan_last_print")
+            scope["set_lan_mode"](page, True)
+            self.assertEqual(scope["api"]["_orc_lan_status"]["print"]["filament_mm"], 5100)
+            # A new print starts from nothing, even with the same name and task ID.
+            self.assertEqual(poll(9100, True), (None, None, None))
+            self.assertEqual(poll(9103, False), (None, None, False))
+            poll(9200, True, elapsed=2, filament_mm=100)
+            self.assertEqual(poll(9900, False), (2, 100, True))
 
 
 if __name__ == "__main__":
