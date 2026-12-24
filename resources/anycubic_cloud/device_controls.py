@@ -1650,7 +1650,8 @@ class KobraLan:
                 break
             if not isinstance(report, dict):
                 continue
-            if report.get("code") == 200 and isinstance(report.get("data"), dict):
+            accepted = (None, 0, 200) if report.get("type") == "properties" else (200,)
+            if report.get("code") in accepted and isinstance(report.get("data"), dict):
                 if report["type"] in ("print", "properties"):
                     # Progress and settings arrive in separate print reports, and properties one at a time.
                     self.reports.setdefault(report["type"], {}).update(report["data"])
@@ -1669,8 +1670,8 @@ class KobraLan:
         self.collect(2.5, lambda _report: types.keys() <= self.reports.keys())
         if "info" not in self.reports:
             raise OSError("The printer did not report its LAN status.")
-        if "properties" not in self.reports and self.idle():
-            # Firmware without nozzle settings never answers, so this wait is short.
+        if "properties" not in self.reports:
+            # The nozzle settings can arrive last. Firmware without them never answers, so this wait is short.
             self.collect(0.5, lambda _report: "properties" in self.reports)
         needed = {"progress", "total_layers", "remaining"}
         job = self.reports["info"].get("project")

@@ -298,6 +298,43 @@ class TestKobraLan(TestCase):
                 printer.set_nozzle({"diameter": 0.4, "material": 1})
             self.assertEqual(printer.command.call_count, 1)
 
+    def test_opening_device_during_a_print_reads_fans_nozzle_and_speed(self):
+        from unittest.mock import patch
+
+        printer = scope["KobraLan"]("192.168.4.23")
+        printer.discovery = {}
+        replies = {
+            "info": {"state": "busy", "print_speed_mode": 3, "project": {
+                "taskid": "-1", "progress": 5, "total_layers": 9, "remain_time": 8}},
+            "fan": {"fan_speed_pct": 0, "aux_fan_speed_pct": 20, "box_fan_level": 100},
+            "tempature": {"curr_chamber_temp": 28, "target_hotbed_temp": 60, "target_chamber_temp": 0},
+        }
+        late = [{"type": "properties", "action": "read", "data": {
+            "hardware_settings": {"value": [{"diameter": "0.6", "material": 2}]}}}]
+        collect = printer.collect
+
+        def answer(kind, _action, _data):
+            if kind != "properties":
+                printer.enqueue({"type": kind, "code": 200, "data": replies.get(kind, {})})
+
+        def collect_late(timeout, complete):
+            # The nozzle settings arrive after every other report.
+            if "info" in printer.reports and late:
+                printer.enqueue(late.pop())
+            return collect(timeout, complete)
+
+        printer.publish = Mock(side_effect=answer)
+        printer.collect = collect_late
+        def find(payloads, keys):
+            return next((payload[key] for payload in payloads if payload for key in keys if key in payload), None)
+
+        with patch.dict(scope, {"api": self.job_api(_find=find)}):
+            printer.refresh()
+            snapshot = printer.snapshot()
+        self.assertEqual(snapshot["nozzle"], {"diameter": 0.6, "material": 2})
+        self.assertEqual(snapshot["speed_mode"], 3)
+        self.assertEqual(snapshot["readings"], {**replies["fan"], **replies["tempature"]})
+
     def test_last_print_stays_until_the_next_one_starts(self):
         import json
         from types import SimpleNamespace

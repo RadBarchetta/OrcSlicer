@@ -711,7 +711,9 @@
   status.append(nozzleControl.tile, speedControl.tile, lightTile);
   function showChoices() {
     const connected = selectedPrinter !== null && printerOnline;
-    speedControl.show(speedMode && String(speedMode), speedNames[speedMode] || (connected && !jobRunning ? 'Not printing' : '—'),
+    // The speed belongs to a print. Between prints, a report can still name the mode of the last one.
+    const mode = jobRunning ? speedMode : null;
+    speedControl.show(mode && String(mode), speedNames[mode] || (connected && !jobRunning ? 'Not printing' : '—'),
                       connected && jobRunning,
                       'Available during a print.');
     nozzleControl.show(nozzle && nozzle.diameter + '/' + nozzle.material,
