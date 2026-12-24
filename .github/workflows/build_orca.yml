@@ -630,7 +630,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: OrcaSlicer_Windows_${{ env.ver }}${{ env.ARCH_SUFFIX }}
-          path: ${{ github.workspace }}/${{ env.BUILD_DIR }}/OrcaSlicer*.exe
+          # CPack names the installer after ORC_SLICER_VERSION and writes its checksum next to it.
+          path: ${{ github.workspace }}/${{ env.BUILD_DIR }}/OrcSlicer_Windows_Installer_*.exe*
+          if-no-files-found: error
 
       - name: Upload artifacts Win PDB
         if: runner.os == 'Windows' && inputs.arch != 'arm64' && !vars.SELF_HOSTED

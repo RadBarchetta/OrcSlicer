@@ -36,7 +36,7 @@ class TestKobraLan(TestCase):
         status = scope["lan_status"]({
             "model": "Anycubic Kobra S1 Max", "state": "printing",
             "readings": {"curr_nozzle_temp": 215, "curr_chamber_temp": 29, "target_chamber_temp": 0},
-            "job": {"active": True, "paused": False, "layer": 3, "layers": 25},
+            "job": {"active": True, "paused": False, "metrics": {"layer": 3, "total_layers": 25}},
         })
         self.assertEqual(status["type"], "status")
         self.assertEqual(status["transport"], "lan")
@@ -129,6 +129,83 @@ class TestKobraLan(TestCase):
         self.assertEqual(activity(True, False, {"state": "updated"}, {"print_status": 31}),
                          {"activity": "Z-offset calibration"})
         self.assertEqual(activity(False, False, {"state": "finished", "progress": 100}), {})
+
+    def job_api(self, **extra):
+        def as_float(value):
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return None
+
+        return {"_as_float": as_float, "_find": lambda *_args: None, **extra}
+
+    def lan_print(self, name, project, report=None, **extra):
+        from unittest.mock import patch
+
+        with patch.dict(scope, {"api": self.job_api(**extra)}):
+            printer = scope["KobraLan"]("192.168.4.23")
+            printer.discovery = {}
+            printer.reports["info"] = {"state": "busy", "project": {"filename": name, "state": "printing", **project}}
+            if report:
+                printer.reports["print"] = report
+            return scope["lan_status"](printer.snapshot())["print"]
+
+    def test_print_report_fills_zeros_in_the_info_report(self):
+        shown = self.lan_print("part.gcode", {"progress": 0, "curr_layer": 0, "total_layers": -1, "remain_time": 0},
+                               {"progress": 29, "curr_layer": "179", "total_layers": 315, "print_time": 96,
+                                "remain_time": 226, "supplies_usage": 5200})
+        self.assertEqual({key: shown[key] for key in scope["PRINT_METRICS"]}, {
+            "progress": 29, "layer": 179, "total_layers": 315, "remaining": 226, "elapsed": 96, "filament_mm": 5200})
+        self.assertNotIn("remaining_estimated", shown)
+
+    def test_reported_info_values_are_kept(self):
+        shown = self.lan_print("part.gcode", {"progress": 62, "curr_layer": 10, "total_layers": 20,
+                                              "print_time": 12, "remain_time": 7})
+        self.assertEqual((shown["progress"], shown["layer"], shown["total_layers"], shown["remaining"]), (62, 10, 20, 7))
+
+    def test_zero_counters_fall_back_to_the_sliced_file(self):
+        name = "mount_plate(01)_PETG_0.3_8h21m.gcode"
+        zeros = {"progress": 0, "curr_layer": 0, "total_layers": 0, "remain_time": 0}
+        shown = self.lan_print(name, zeros)
+        self.assertEqual((shown["progress"], shown["remaining"], shown["remaining_estimated"]), (0, 501, True))
+        shown = self.lan_print(name, {**zeros, "print_time": 125}, _orc_sliced_layers={name: 200})
+        self.assertEqual((shown["progress"], shown["layer"], shown["total_layers"]), (24, 48, 200))
+        self.assertTrue(shown["layer_estimated"])
+        self.assertIsNone(self.lan_print("part.gcode", zeros)["remaining"])
+
+    def test_preparation_progress_is_not_print_progress(self):
+        shown = self.lan_print("part_1h0m.gcode", {"state": "nozzle_purging", "progress": 100, "total_layers": 50})
+        self.assertEqual((shown["progress"], shown["remaining"]), (100, 60))
+        self.assertFalse(shown.get("layer"))
+
+    def test_sliced_file_details(self):
+        minutes = scope["sliced_minutes"]
+        self.assertEqual(minutes("a_1d2h3m.gcode"), 1563)
+        self.assertEqual(minutes("a_45m12s.gcode"), 45)
+        self.assertIsNone(minutes("bracket_v2.gcode"))
+        self.assertEqual(scope["sliced_layers"](b"; HEADER\n; total layer number: 315\nG28"), 315)
+        self.assertEqual(scope["sliced_layers"](b"G28\n; total layers count = 42\n"), 42)
+        self.assertIsNone(scope["sliced_layers"](b"G28"))
+
+    def test_refresh_asks_for_print_progress_only_when_it_is_missing(self):
+        from unittest.mock import patch
+
+        for project, expected in ((None, False), ({"progress": 0}, True),
+                                  ({"progress": 5, "total_layers": 9, "remain_time": 3}, False)):
+            with self.subTest(project=project), patch.dict(scope, {"api": self.job_api()}):
+                printer = scope["KobraLan"]("192.168.4.23")
+                printer.publish = Mock()
+                printer.reports["info"] = {"project": project}
+                printer.collect = Mock()
+                printer.refresh()
+                self.assertEqual(("print", "query", {}) in [call.args for call in printer.publish.call_args_list], expected)
+
+    def test_print_settings_report_keeps_earlier_progress(self):
+        printer = scope["KobraLan"]("192.168.4.23")
+        printer.enqueue({"type": "print", "code": 200, "data": {"progress": 29}})
+        printer.enqueue({"type": "print", "code": 200, "data": {"settings": {"print_speed_mode": 2}}})
+        printer.collect(0.05, lambda _report: False)
+        self.assertEqual(printer.reports["print"]["progress"], 29)
 
     def test_startup_restores_saved_lan_target_without_a_device_page(self):
         import threading

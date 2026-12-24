@@ -121,6 +121,71 @@ def print_activity(active, paused, *reports):
             **({"progress": progress} if progress is not None else {})}
 
 
+PRINT_METRICS = {
+    "progress": ("progress",),
+    "layer": ("curr_layer", "current_layer"),
+    "total_layers": ("total_layers", "total_layer"),
+    "remaining": ("remain_time",),
+    "elapsed": ("print_time",),
+    "filament_mm": ("supplies_usage",),
+}
+
+
+def print_metrics(*reports):
+    """Take each metric from the first report with a value. Firmware sends 0 or -1 for unknown."""
+    metrics = {}
+    for metric, fields in PRINT_METRICS.items():
+        for value in (report.get(field) for report in reports if isinstance(report, dict) for field in fields):
+            value = api["_as_float"](value)
+            if value is not None and isfinite(value) and value > 0:
+                metrics[metric] = int(value) if metric in ("layer", "total_layers") else value
+                break
+    return metrics
+
+
+def sliced_minutes(filename):
+    """Read the print time that the default file name format puts at the end of the name."""
+    match = re.search(r"_(?=\d)(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:\d+s)?\.gcode$", str(filename or ""), re.I)
+    if not match:
+        return None
+    days, hours, minutes = (int(value or 0) for value in match.groups())
+    return days * 1440 + hours * 60 + minutes or None
+
+
+def sliced_layers(data):
+    match = re.search(rb"(?m)^; total (?:layer number:|layers count =) *(\d+)", data)
+    return int(match[1]) if match else None
+
+
+def fill_print_gaps(job, metrics):
+    """Replace missing or zero readings of an active job, marking the ones that are estimates."""
+    for metric, value in metrics.items():
+        # A preparation phase can report 100% before the job starts printing.
+        if not job.get(metric) and (metric != "progress" or value < 100):
+            job[metric] = round(value) if metric == "progress" else value
+    if not job.get("total_layers"):
+        job["total_layers"] = api.get("_orc_sliced_layers", {}).get(job.get("file"))
+
+    printing = job.get("activity") in ("Printing", "Paused")
+    elapsed = job.get("elapsed") or 0
+    planned = sliced_minutes(job.get("file"))
+    if printing and not job.get("progress") and elapsed:
+        total = elapsed + job["remaining"] if job.get("remaining") else planned
+        if total:
+            job["progress"] = min(99, int(elapsed * 100 / total))
+    progress = (job.get("progress") or 0) if printing else 0
+    if not job.get("remaining") and progress < 100:
+        job["remaining"] = None
+        if elapsed and progress:
+            job["remaining"] = elapsed * (100 - progress) / progress
+        elif planned and planned > elapsed:
+            job["remaining"] = planned * (100 - progress) / 100 if progress else planned - elapsed
+        job["remaining_estimated"] = job["remaining"] is not None
+    if not job.get("layer") and job.get("total_layers") and progress:
+        job["layer"] = max(1, round(job["total_layers"] * progress / 100))
+        job["layer_estimated"] = True
+
+
 def install_cloud_print_mapping():
     if api.get("_orc_cloud_print_mapping"):
         return
@@ -163,6 +228,24 @@ def install_cloud_print_mapping():
             pending.target = None
             pending.mapping = None
 
+    # The cloud numbers each printing phase, including the leveling and feeding steps.
+    api["ACTIVE_PROJECT_STATES"] = set(api["ACTIVE_PROJECT_STATES"]) | set(PRINT_ACTIVITIES) - {2, 3, 12}
+    original_progress = api["_progress_percent"]
+    original_printers = api["get_printers"]
+
+    def progress_percent(payloads):
+        # The plugin reads 1 as the fraction 1.0, which ends the job on screen at 1%.
+        raw = api["_find"](payloads, ["progress", "print_progress", "percent", "percentage", "rate"])
+        return 1.0 if api["_as_float"](raw) == 1 else original_progress(payloads)
+
+    def get_printers():
+        printers = original_printers()
+        api["_orc_printer_list"] = {api["_as_int"](entry.get("id")): entry
+                                    for entry in printers if isinstance(entry, dict)}
+        return printers
+
+    api["_progress_percent"] = progress_percent
+    api["get_printers"] = get_printers
     api["_start_print_body"] = build_body
     api["start_print"] = start
     original_status = api["build_status"]
@@ -229,6 +312,10 @@ def install_cloud_print_mapping():
         status["print"].update(print_activity(job.get("active") or status.get("printing") or preparing,
                                               job.get("paused"), *reports, project, printer.get("project"),
                                               status["print"]))
+        if status["print"].get("activity"):
+            if not api["_project_active"](project):
+                project = None
+            fill_print_gaps(status["print"], print_metrics(*reports, project, api["_project_settings"](project)))
         return status
 
     mqtt_service._on_message = on_mqtt_message
@@ -270,6 +357,16 @@ def print_totals(base):
         hours = float(duration) / 60 if re.fullmatch(r"\d+(?:\.\d+)?", duration) else None
     used = re.fullmatch(r"(\d+(?:\.\d+)?)\s*kg", str(base.get("material_used") or "").strip(), re.I)
     return hours, float(used[1]) if used else None
+
+
+def lifetime_totals(printer_id, base=None):
+    """Read lifetime totals, using the last printer list for any the details omit."""
+    base = base or {}
+    hours, kilograms = print_totals(base)
+    listed_hours, listed_kilograms = print_totals(api.get("_orc_printer_list", {}).get(printer_id, {}))
+    return {"print_count": api["_as_int"](base.get("print_count")),
+            "print_hours": listed_hours if hours is None else hours,
+            "filament_kg": listed_kilograms if kilograms is None else kilograms}
 
 
 def material_boxes(detail, live_boxes):
@@ -1173,7 +1270,7 @@ def dispatch(page, message):
                 request_chamber_temperature(state, printer)
             detail = read_details(printer_id, token) if not is_temperature or temperature else {}
             if detail is None:
-                post("failed")
+                post("failed", **({} if is_temperature else lifetime_totals(printer_id)))
                 return
             if is_temperature:
                 limits = heater_limits(detail, heater)
@@ -1192,23 +1289,23 @@ def dispatch(page, message):
             base = base if isinstance(base, dict) else {}
             parameter = detail.get("parameter")
             parameter = parameter if isinstance(parameter, dict) else {}
-            hours, kilograms = print_totals(base)
             try:
                 live_boxes = (read_live_boxes(state, printer, token)
                               if api["_as_int"](detail.get("device_status")) == 1 else None)
-            except (OSError, ValueError):
+            except (OSError, RuntimeError, ValueError):
+                # The plugin raises RuntimeError for HTTP errors, such as an order refused during a print.
                 live_boxes = None
             spool = rack_spool(detail, live_boxes)
             post("ok", printer_id=printer_id, model=detail.get("model") or printer.get("model"),
-                 firmware=base.get("firmware_version"), print_count=base.get("print_count"),
-                 print_hours=hours, filament_kg=kilograms, cn=base.get("description"),
+                 firmware=base.get("firmware_version"), cn=base.get("description"),
+                 **lifetime_totals(printer_id, base),
                  control_telemetry=control_telemetry((parameter, detail)),
                  heater_limits={heater: heater_limits(detail, heater) for heater in HEATER_FIELDS},
                  motion_ready=motion_idle(detail, printer),
                  material_boxes=material_boxes(detail, live_boxes),
                  rack={"type": spool.get("type"), "color": spool.get("color")})
         except Exception:
-            post("failed")
+            post("failed", **(lifetime_totals(printer_id) if action == "schnitt_device_info" else {}))
         finally:
             page._schnitt_device_busy = False
             if result is not None:
@@ -1377,7 +1474,11 @@ class KobraLan:
             if not isinstance(report, dict):
                 continue
             if report.get("code") == 200 and isinstance(report.get("data"), dict):
-                self.reports[report["type"]] = report["data"]
+                if report["type"] == "print":
+                    # Progress and settings arrive in separate print reports.
+                    self.reports.setdefault("print", {}).update(report["data"])
+                else:
+                    self.reports[report["type"]] = report["data"]
             if complete(report):
                 return report
         return None
@@ -1390,6 +1491,12 @@ class KobraLan:
         self.collect(2.5, lambda _report: types.keys() <= self.reports.keys())
         if "info" not in self.reports:
             raise OSError("The printer did not report its LAN status.")
+        needed = {"progress", "total_layers", "remaining"}
+        job = self.reports["info"].get("project")
+        if job and not needed <= print_metrics(self.reports.get("print"), job).keys():
+            # The printer answers this query only while a job exists.
+            self.publish("print", "query", {})
+            self.collect(1, lambda _report: needed <= print_metrics(self.reports.get("print"), job).keys())
 
     def snapshot(self):
         info = self.reports["info"]
@@ -1416,11 +1523,10 @@ class KobraLan:
             "material_boxes": material_boxes({}, boxes),
             "position": position, "rack": rack if isinstance(rack, dict) else {},
             "job": {"id": job.get("task_id", job.get("taskid")), "paused": job_paused,
-                    "remaining": job.get("remain_time"),
+                    "metrics": print_metrics(self.reports.get("print"), job),
                     "active": job_active, "activity": activity.get("activity"),
                     "name": job.get("filename") or job.get("file_name"),
-                    "progress": activity.get("progress", job.get("progress")), "layer": job.get("curr_layer"),
-                    "layers": job.get("total_layers")},
+                    "progress": activity.get("progress")},
         }
 
     def upload_stream(self, filename, handle, size):
@@ -1557,6 +1663,10 @@ def lan_status(snapshot=None):
     active = job.get("active", False)
     paused = job.get("paused", False)
     online = bool(snapshot)
+    current = {"state": snapshot.get("state"), "activity": job.get("activity")}
+    if active:
+        current.update(file=job.get("name"), progress=job.get("progress"))
+        fill_print_gaps(current, job.get("metrics", {}))
     return {
         "type": "status", "transport": "lan", "login": True, "monitoring": online,
         "printer": {"name": snapshot.get("model"), "model": snapshot.get("model"), "online": online},
@@ -1564,9 +1674,7 @@ def lan_status(snapshot=None):
         "temps": {"nozzle": readings.get("curr_nozzle_temp"), "bed": readings.get("curr_hotbed_temp"),
                   "nozzle_target": readings.get("target_nozzle_temp"), "bed_target": readings.get("target_hotbed_temp")},
         "control_telemetry": readings, "printing": active,
-        "print": {"state": snapshot.get("state"), "activity": job.get("activity"), "file": job.get("name") if active else None,
-                  "progress": job.get("progress") if active else None, "layer": job.get("layer"),
-                  "total_layers": job.get("layers"), "remaining": job.get("remaining") if active else None},
+        "print": current,
         "job": {"id": job.get("id"), "active": active, "paused": paused,
                 "can_pause": active and not paused, "can_resume": active and paused, "can_stop": active},
     }
@@ -1912,6 +2020,7 @@ def install_lan_print_bridge():
                 if api.get("_orc_lan_target") != target:
                     raise ValueError("The selected LAN printer changed.")
                 stored = printer.upload_stream(name, BytesIO(data), len(data))
+                api.setdefault("_orc_sliced_layers", {})[stored] = sliced_layers(data)
                 if start:
                     printer.reports.clear()
                     printer.refresh()
