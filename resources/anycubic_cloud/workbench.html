@@ -711,7 +711,8 @@
   status.append(nozzleControl.tile, speedControl.tile, lightTile);
   function showChoices() {
     const connected = selectedPrinter !== null && printerOnline;
-    speedControl.show(speedMode && String(speedMode), speedNames[speedMode] || '—', connected && jobRunning,
+    speedControl.show(speedMode && String(speedMode), speedNames[speedMode] || (connected && !jobRunning ? 'Not printing' : '—'),
+                      connected && jobRunning,
                       'Available during a print.');
     nozzleControl.show(nozzle && nozzle.diameter + '/' + nozzle.material,
                        nozzle ? [nozzle.diameter + ' mm', {1: 'brass', 2: 'steel'}[nozzle.material]].filter(Boolean).join(' ') : '—',

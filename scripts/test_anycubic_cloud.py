@@ -86,7 +86,7 @@ class TestAnycubicCloud(TestCase):
         result = self.details(Mock(side_effect=RuntimeError("HTTP 500")))
         self.assertEqual((result["status"], result["print_hours"], result["filament_kg"]), ("failed", 101.5, 3.2))
 
-    def order(self, reply, **message):
+    def order(self, reply, properties=None, **message):
         """Send one Device command to a printer whose live reports come from reply."""
         sent, callbacks = [], {}
         service = self.state.mqtt_service = MagicMock()
@@ -97,6 +97,10 @@ class TestAnycubicCloud(TestCase):
         def http(_method, path, body=None, **_kwargs):
             if "printer/info" in path:
                 return {"code": 1, "data": {"id": 7, "device_status": 1, "is_printing": 1}}
+            if "properties/query" in path:
+                return {"code": 1, "data": properties or {}}
+            if "sendOrder" not in path:
+                return {"code": 0}
             sent.append(body)
             topic, data = reply(body) or (None, None)
             if topic:
@@ -131,18 +135,66 @@ class TestAnycubicCloud(TestCase):
     def test_nozzle_setting_is_written_and_confirmed(self):
         installed = {"diameter": "0.4", "material": 1}
 
-        def reply(body):
-            if body["order_id"] == 1253:
-                installed.update(body["data"]["hardware_settings"])
-                return None
-            return "properties", {"hardware_settings": [installed], "head_channel_count": 1}
+        properties = {"hardware_settings": {"value": [installed]}, "head_channel_count": {"value": 1}}
 
-        result, sent = self.order(reply, type="schnitt_device_nozzle", diameter=0.6, material=2)
+        def reply(body):
+            # The printer applies the setting without a live report.
+            installed.update(body["data"]["hardware_settings"])
+
+        result, sent = self.order(reply, properties, type="schnitt_device_nozzle", diameter=0.6, material=2)
         self.assertEqual((result["status"], result["nozzle"]), ("nozzle_state", {"diameter": 0.6, "material": 2}))
-        self.assertEqual(sent[1], {"order_id": 1253, "printer_id": 7, "data": {
-            "hardware_settings": {"diameter": "0.6", "material": 2}, "head_channel_count": 1}})
+        self.assertEqual(sent, [{"order_id": 1253, "printer_id": 7, "data": {
+            "hardware_settings": {"diameter": "0.6", "material": 2}, "head_channel_count": 1}}])
         result, sent = self.order(reply, type="schnitt_device_nozzle", diameter=0.25, material=2)
         self.assertEqual((result["status"], sent), ("invalid_nozzle", []))
+
+    def test_opening_device_reads_fans_nozzle_and_speed(self):
+        project = {"id": 5, "printer_id": 7, "print_status": 1}
+        callbacks = {}
+        service = MagicMock()
+        service._topic.return_value = "printer/#"
+        service._on_message = lambda *args: self.api["MqttService"]._on_message(service, *args)
+        service.client.message_callback_add.side_effect = callbacks.__setitem__
+        self.state.mqtt_service = service
+        hardware = {"value": [{"diameter": "0.6", "material": 2}]}
+        properties_work = True
+
+        def http(_method, path, body=None, **_kwargs):
+            if "printer/info" in path:
+                return {"code": 1, "data": {"id": 7, "device_status": 1}}
+            if "properties/query" in path:
+                self.assertEqual(body, {"printer_id": 7, "properties": []})
+                return {"code": 1, "data": {"hardware_settings": hardware}} if properties_work else {"code": 0}
+            if "printer/home" in path:
+                return {"code": 1, "data": {"printer": {"hardware_profile": hardware}}}
+            if "project/info?id=5" in path:
+                return {"code": 1, "data": {"print_speed_mode": 3}}
+            if body == {"order_id": 1241, "printer_id": 7}:
+                for topic, report in (
+                        ("fan", {"action": "query", "data": {
+                            "fan_speed_pct": 0, "aux_fan_speed_pct": 20, "box_fan_level": 100}}),
+                        ("tempature", {"action": "auto", "data": {
+                            "curr_chamber_temp": 28, "target_hotbed_temp": 60, "target_chamber_temp": 0}})):
+                    callbacks["printer/fan/#"](None, None, SimpleNamespace(
+                        topic=f"printer/{topic}/report", retain=False,
+                        payload=json.dumps({"type": topic, "code": 200, **report})))
+                return {"code": 1}
+            raise RuntimeError("HTTP 400")
+
+        self.status({"filename": NAME}, project)
+        self.scope["request_chamber_temperature"] = Mock()
+        result = self.details(http)
+        self.assertEqual((result["status"], result["nozzle"]), ("ok", {"diameter": 0.6, "material": 2}))
+        shown = self.status({"filename": NAME}, project)
+        self.assertEqual(shown["control_telemetry"], {
+            "fan_speed_pct": 0, "aux_fan_speed_pct": 20, "box_fan_level": 100,
+            "curr_chamber_temp": 28, "target_hotbed_temp": 60, "target_chamber_temp": 0})
+        self.assertEqual(shown["print"]["speed_mode"], 3)
+        self.assertIsNone(self.status({"filename": NAME}, {**project, "id": 6})["print"]["speed_mode"])
+        # Without a properties answer, the printer home supplies the nozzle.
+        properties_work = False
+        self.api.pop("_orc_cloud_properties")
+        self.assertEqual(self.details(http)["nozzle"], {"diameter": 0.6, "material": 2})
 
 
 if __name__ == "__main__":

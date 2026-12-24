@@ -301,26 +301,26 @@ def install_cloud_print_mapping():
 
     mqtt_service = api["MqttService"]
     original_mqtt_message = mqtt_service._on_message
-    chamber_sample = None
+    samples = {}
 
     def on_mqtt_message(service, client, userdata, message):
-        nonlocal chamber_sample
         original_mqtt_message(service, client, userdata, message)
-        if message.retain or "/tempature/" not in (message.topic or ""):
+        kind = next((kind for kind in ("tempature", "fan") if f"/{kind}/" in (message.topic or "")), None)
+        if message.retain or kind is None:
             return
         try:
             report = json.loads(message.payload)
         except (ValueError, TypeError):
             return
-        reading = reported_chamber_temperature(report)
-        if reading is None:
+        readings = reported_controls(report, kind)
+        if not readings:
             return
         state = api["STATE"]
         with state.lock:
             printer = state.printer or {}
             topic = service._topic(printer)
             if state.mqtt_service is service and topic and topic_matches_sub(topic, message.topic):
-                chamber_sample = (service, printer.get("id"), time.monotonic(), reading)
+                samples[kind] = (service, printer.get("id"), time.monotonic(), readings)
 
     def build_status():
         if api.get("_orc_lan_status") is not None:
@@ -331,13 +331,14 @@ def install_cloud_print_mapping():
             live = (state.status_payload, state.print_payload)
             printer = state.printer or {}
             project = state.project
-            sample = chamber_sample
+            recent = list(samples.values())
             service = state.mqtt_service
         if status["mqtt"]["connected"] and not status["mqtt"]["stale"]:
             readings = control_telemetry(live)
-            if (sample and sample[0] is service and sample[1] == printer.get("id") and
-                    time.monotonic() - sample[2] <= api["STALE_AFTER"]):
-                readings["curr_chamber_temp"] = sample[3]
+            for source, printer_id, received, values in recent:
+                if (source is service and printer_id == printer.get("id") and
+                        time.monotonic() - received <= api["STALE_AFTER"]):
+                    readings.update(values)
             status["control_telemetry"] = readings
         status["control_snapshot"] = control_telemetry((printer.get("parameter"), printer))
         job = status.get("job") or {}
@@ -357,7 +358,8 @@ def install_cloud_print_mapping():
         phases = set(PRINT_ACTIVITIES.values()) - {"Printing", "Completed", "Failed"}
         preparing = next((label in phases for report in reports if isinstance(report, dict)
                           if (label := PRINT_STATES.get(str(report.get("state") or "").lower()))), False)
-        status["print"]["speed_mode"] = print_speed_mode(*reports, api["_project_settings"](project), project)
+        status["print"]["speed_mode"] = (print_speed_mode(*reports, api["_project_settings"](project), project) or
+                                         known_cloud_speed(project))
         status["print"].update(print_activity(job.get("active") or status.get("printing") or preparing,
                                               job.get("paused"), *reports, project, printer.get("project"),
                                               status["print"]))
@@ -609,11 +611,24 @@ def control_telemetry(payloads):
     return readings
 
 
-def reported_chamber_temperature(report):
-    if (not isinstance(report, dict) or report.get("type") != "tempature" or
-            report.get("action") not in ("auto", "query") or not isinstance(report.get("data"), dict)):
-        return None
-    return control_telemetry((report["data"],)).get("curr_chamber_temp")
+def reported_controls(report, kind):
+    """Read a live fan or temperature report. Replies to a temperature command name only the changed heater."""
+    if (not isinstance(report, dict) or report.get("type") != kind or report.get("code") not in (None, 0, 200) or
+            (kind == "tempature" and report.get("action") not in ("auto", "query")) or
+            not isinstance(report.get("data"), dict)):
+        return {}
+    fans = set(FAN_FIELDS.values())
+    return {field: value for field, value in control_telemetry((report["data"],)).items()
+            if (field in fans) == (kind == "fan")}
+
+
+def request_fan_speeds(state, printer, token):
+    """Ask for the fan speeds. The reply reaches the status through on_mqtt_message."""
+    try:
+        send_reported_setting(state, printer, token, "fan", 1241, None,
+                              lambda data: bool(FAN_FIELDS.values() & data.keys()), timeout=3)
+    except (OSError, RuntimeError, ValueError):
+        pass
 
 
 def request_chamber_temperature(state, printer):
@@ -664,7 +679,8 @@ def send_reported_setting(state, printer, token, topic_kind, order, payload, con
             if (state.printer or {}).get("id") != printer["id"] or not state.is_logged_in():
                 return "select_kobra"
         response = api["_http_json"]("POST", api["SEND_ORDER_PATH"], {
-            "order_id": order, "printer_id": int(printer["id"]), "data": payload, **order_fields,
+            "order_id": order, "printer_id": int(printer["id"]),
+            **({} if payload is None else {"data": payload}), **order_fields,
         }, token=token, timeout=6)
         if response.get("code") != 1:
             return "failed"
@@ -680,42 +696,68 @@ def reports_value(field, expected):
 NOZZLE_READ_INTERVAL = 60
 
 
-def read_cloud_properties(state, printer, token):
-    """Read the nozzle settings over cloud MQTT. The result is empty if the printer does not answer."""
+def read_cloud_properties(printer, token):
+    """Read the printer's own settings, which Anycubic Cloud keeps apart from the device details."""
     properties = {}
-
-    def receive(data):
-        properties.update({key: data[key] for key in ("hardware_settings", "head_channel_count") if key in data})
-        return "hardware_settings" in properties
-
-    send_reported_setting(state, printer, token, "properties", 1252, ["hardware_settings", "head_channel_count"],
-                          receive, timeout=3)
+    for method, path, body in (
+            ("POST", "/v5/printer/properties/query", {"printer_id": int(printer["id"]), "properties": []}),
+            ("GET", f"/v5/printer/home?printer_id={int(printer['id'])}", None)):
+        try:
+            response = api["_http_json"](method, path, body, token=token, timeout=6)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        data = response.get("data") if response.get("code") == 1 else None
+        if not isinstance(data, dict):
+            continue
+        data = next((data[key] for key in ("data", "printer") if isinstance(data.get(key), dict)), data)
+        properties = {**data, "hardware_settings": data.get("hardware_settings") or data.get("hardware_profile")}
+        if reported_nozzle(properties):
+            break
     api["_orc_cloud_properties"] = (printer["id"], time.monotonic(), properties)
     return properties
 
 
-def cloud_nozzle(state, printer, token):
+def cloud_nozzle(printer, token):
     # Device details refresh every 15 seconds, and the nozzle rarely changes.
     cached = api.get("_orc_cloud_properties")
     if cached and cached[0] == printer["id"] and time.monotonic() - cached[1] < NOZZLE_READ_INTERVAL:
         return reported_nozzle(cached[2])
-    try:
-        return reported_nozzle(read_cloud_properties(state, printer, token))
-    except (OSError, RuntimeError, ValueError):
-        return None
+    return reported_nozzle(read_cloud_properties(printer, token))
 
 
 def set_cloud_nozzle(state, printer, token, nozzle):
     detail = read_details(int(printer["id"]), token)
     if detail is None or not motion_idle(detail, printer):
         return "nozzle_not_idle"
-    properties = read_cloud_properties(state, printer, token)
+    properties = read_cloud_properties(printer, token)
     status = send_reported_setting(state, printer, token, "properties", 1253, nozzle_payload(nozzle, properties),
                                    lambda data: reported_nozzle(data) == nozzle)
-    if status == "setting_unconfirmed" and reported_nozzle(read_cloud_properties(state, printer, token)) == nozzle:
+    if status == "setting_unconfirmed" and reported_nozzle(read_cloud_properties(printer, token)) == nozzle:
         status = "setting_confirmed"
     api.pop("_orc_cloud_properties", None)
     return status
+
+
+def known_cloud_speed(project):
+    """The speed last read or set for this job, for when the live reports leave it out."""
+    known = api.get("_orc_cloud_speed")
+    if known and isinstance(project, dict) and api["_project_active"](project) and known[0] == project.get("id"):
+        return known[1]
+    return None
+
+
+def refresh_cloud_speed(state, printer, token):
+    with state.lock:
+        project = api["find_active_project"]([state.project], printer["id"]) if state.project else None
+    if project is None:
+        return
+    try:
+        response = api["_http_json"]("GET", f"/v5/project/info?id={project['id']}", token=token, timeout=6)
+    except (OSError, RuntimeError, ValueError):
+        return
+    mode = print_speed_mode(response.get("data")) if response.get("code") == 1 else None
+    if mode is not None:
+        api["_orc_cloud_speed"] = (project["id"], mode)
 
 
 def set_cloud_speed(state, printer, token, mode):
@@ -723,9 +765,12 @@ def set_cloud_speed(state, printer, token, mode):
     project_id = api["_as_int"](project.get("id")) if project else None
     if project_id is None:
         return "speed_no_job"
-    return send_reported_setting(
+    status = send_reported_setting(
         state, printer, token, "print", 6, {"taskid": str(project_id), "settings": {"print_speed_mode": mode}},
         lambda data: print_speed_mode(data) == mode, project_id=project_id)
+    if status == "setting_confirmed":
+        api["_orc_cloud_speed"] = (project["id"], mode)
+    return status
 
 
 def heater_limits(detail, heater):
@@ -1396,6 +1441,8 @@ def dispatch(page, message):
 
             if not is_temperature and online:
                 request_chamber_temperature(state, printer)
+                request_fan_speeds(state, printer, token)
+                refresh_cloud_speed(state, printer, token)
             detail = read_details(printer_id, token) if not is_temperature or temperature else {}
             if detail is None:
                 post("failed", **({} if is_temperature else lifetime_totals(printer_id)))
@@ -1425,7 +1472,7 @@ def dispatch(page, message):
                 # The plugin raises RuntimeError for HTTP errors, such as an order refused during a print.
                 live_boxes = None
             spool = rack_spool(detail, live_boxes)
-            nozzle_reading = cloud_nozzle(state, printer, token) if online else None
+            nozzle_reading = cloud_nozzle(printer, token) if online else None
             post("ok", printer_id=printer_id, model=detail.get("model") or printer.get("model"),
                  firmware=base.get("firmware_version"), cn=base.get("description"),
                  **lifetime_totals(printer_id, base),
