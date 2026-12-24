@@ -101,7 +101,6 @@
   .schnitt-workbench .control-switch[aria-checked="true"] { background: #008578; }
   .schnitt-workbench .control-switch[aria-checked="true"]::before { margin-left: auto; }
   .schnitt-workbench .light-reading { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
-  .schnitt-workbench .workbench-control > .cards > .card:nth-child(4) { order: 4; }
   .schnitt-workbench .workbench-jog { display: grid; grid-template-columns: auto minmax(0, 138px) auto; align-items: center; justify-content: space-between; gap: 8px; max-width: 310px; margin: 16px auto; }
   .schnitt-workbench .xy-pad { display: grid; grid-template: repeat(3, 1fr) / repeat(3, 1fr); aspect-ratio: 1; overflow: hidden; border-radius: 50%; background: repeating-conic-gradient(from 44deg, var(--orca-bg, #fff) 0 2deg, color-mix(in srgb, #008578 9%, var(--orca-bg, #fff)) 2deg 90deg); }
   .schnitt-workbench .z-pad { display: grid; align-self: stretch; grid-template-rows: repeat(3, 1fr); gap: 2px; overflow: hidden; border-radius: 15px; }
@@ -547,6 +546,7 @@
   controlBody.append(diagram, settings);
   control.actions.before(controlBody);
   const controlInputs = new Map();
+  // This order matches the callout lines drawn in the diagram.
   const controlRows = [
     ['nozzle', 'Nozzle', 'nozzle', true],
     ['model', 'Model fan', 'fan', false],
@@ -708,6 +708,7 @@
       const [diameter, material] = value.split('/').map(Number);
       return {type: 'schnitt_device_nozzle', diameter, material};
     });
+  status.append(nozzleControl.tile, speedControl.tile, lightTile);
   function showChoices() {
     const connected = selectedPrinter !== null && printerOnline;
     speedControl.show(speedMode && String(speedMode), speedNames[speedMode] || '—', connected && jobRunning,
@@ -1608,11 +1609,9 @@
           metric.target = document.createElement('span');
           target.append('Target ', metric.target, '°C');
           metric.card.append(target);
-          lightTile.before(metric.card);
-          status.append(lightTile);
-        } else {
-          status.append(metric.card);
         }
+        // Temperatures come first, then fans, then the other settings.
+        nozzleControl.tile.before(metric.card);
         const button = tileAction(metric.card, '', () => openControl(metric.control));
         button.className = 'tile-hit';
         button.setAttribute('aria-label', 'Open Control for ' + metric.label.toLowerCase());
