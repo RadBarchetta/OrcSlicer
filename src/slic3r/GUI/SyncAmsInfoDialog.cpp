@@ -1196,9 +1196,9 @@ void SyncAmsInfoDialog::popup_filament_backup()
 {
     DeviceManager *dev = Slic3r::GUI::wxGetApp().getDeviceManager();
     if (!dev) return;
-    if (dev->get_selected_machine() /* && dev->get_selected_machine()->filam_bak.size() > 0*/) {
+    if (source_machine() /* && source_machine()->filam_bak.size() > 0*/) {
         AmsReplaceMaterialDialog *m_replace_material_popup = new AmsReplaceMaterialDialog(this);
-        m_replace_material_popup->update_machine_obj(dev->get_selected_machine());
+        m_replace_material_popup->update_machine_obj(source_machine());
         m_replace_material_popup->ShowModal();
     }
 }
@@ -1282,15 +1282,20 @@ void SyncAmsInfoDialog::sync_ams_mapping_result(std::vector<FilamentInfo> &resul
     }
 }
 
+MachineObject *SyncAmsInfoDialog::source_machine() const
+{
+    if (m_input_info.machine)
+        return m_input_info.machine;
+    DeviceManager *dev = wxGetApp().getDeviceManager();
+    return dev ? dev->get_selected_machine() : nullptr;
+}
+
 // A Filament Track Switch, once installed and ready, feeds both nozzles from one AMS set,
 // so the mapping collapses to a single dynamic panel and skips ext spools.
 bool SyncAmsInfoDialog::has_selector(MachineObject *obj_) const
 {
     if (!obj_) {
-        DeviceManager *dev_manager = Slic3r::GUI::wxGetApp().getDeviceManager();
-        if (!dev_manager)
-            return false;
-        obj_ = dev_manager->get_selected_machine();
+        obj_ = source_machine();
     }
     return obj_ && obj_->GetFilaSwitch()->IsInstalled() && obj_->GetFilaSwitch()->IsReady();
 }
@@ -1369,20 +1374,25 @@ void SyncAmsInfoDialog::deal_only_exist_ext_spool(MachineObject *obj_) {
         return;
     if (!m_append_color_text) { return; }
     bool only_exist_ext_spool_flag = m_only_exist_ext_spool_flag = !obj_->GetFilaSystem()->HasAms();
-    SetTitle(only_exist_ext_spool_flag ? _L("Synchronize Filament Information") : _L("Synchronize AMS Filament Information"));
+    const bool is_ace = m_input_info.machine != nullptr;
+    SetTitle(only_exist_ext_spool_flag ? _L("Synchronize Filament Information") :
+             is_ace                    ? _L("Synchronize ACE Filament Information") :
+                                         _L("Synchronize AMS Filament Information"));
     m_append_color_text->SetLabel(only_exist_ext_spool_flag ? _L("Add unused filaments to filaments list.") :
+                                 is_ace                    ? _L("Add unused ACE filaments to filaments list.") :
                                                               _L("Add unused AMS filaments to filaments list."));
     if (m_map_mode == MapModeEnum::ColorMap) {
         m_tip_attention_color_map = only_exist_ext_spool_flag ? _L("Only synchronize filament type and color, not including slot information.") :
+                                    is_ace                    ? _L("Only synchronize filament type and color, not including ACE slot information.") :
                                                                 _L("Only synchronize filament type and color, not including AMS slot information.");
         m_tip_text->SetLabel(m_tip_attention_color_map);
 
     }
     if (m_ams_or_ext_text_in_colormap) {
-        m_ams_or_ext_text_in_colormap->SetLabel((only_exist_ext_spool_flag ? _L("Ext spool") : _L("AMS")) + ":");
+        m_ams_or_ext_text_in_colormap->SetLabel((only_exist_ext_spool_flag ? _L("Ext spool") : (is_ace ? _L("ACE") : _L("AMS"))) + ":");
     }
     if (m_ams_or_ext_text_in_override) {
-        m_ams_or_ext_text_in_override->SetLabel((only_exist_ext_spool_flag ? _L("Ext spool") : _L("AMS")) + ":");
+        m_ams_or_ext_text_in_override->SetLabel((only_exist_ext_spool_flag ? _L("Ext spool") : (is_ace ? _L("ACE") : _L("AMS"))) + ":");
     }
 }
 
@@ -1844,7 +1854,7 @@ void SyncAmsInfoDialog::show_status(PrintDialogStatus status, std::vector<wxStri
             if (!dev) return;
 
             // source print
-            MachineObject *obj_ = dev->get_selected_machine();
+            MachineObject *obj_ = source_machine();
             if (obj_ == nullptr) return;
             auto sourcet_print_name = obj_->get_printer_type_display_str();
             sourcet_print_name.Replace(wxT("Bambu Lab "), wxEmptyString);
@@ -1941,7 +1951,7 @@ bool SyncAmsInfoDialog::is_same_nozzle_type(std::string &filament_type, NozzleTy
     DeviceManager *dev = Slic3r::GUI::wxGetApp().getDeviceManager();
     if (!dev) return true;
 
-    MachineObject *obj_ = dev->get_selected_machine();
+    MachineObject *obj_ = source_machine();
     if (obj_ == nullptr) return true;
 
     NozzleType nozzle_type        = obj_->GetExtderSystem()->GetNozzleType(0);
@@ -1976,7 +1986,7 @@ bool SyncAmsInfoDialog::is_same_printer_model()
     DeviceManager *dev    = Slic3r::GUI::wxGetApp().getDeviceManager();
     if (!dev) return result;
 
-    MachineObject *obj_ = dev->get_selected_machine();
+    MachineObject *obj_ = source_machine();
 
     if (obj_ == nullptr) { return result; }
 
@@ -2239,7 +2249,7 @@ void SyncAmsInfoDialog::on_timer(wxTimerEvent &event)
     /// show auto refill
     DeviceManager *dev = Slic3r::GUI::wxGetApp().getDeviceManager();
     if (!dev) return;
-    MachineObject *obj_ = dev->get_selected_machine();
+    MachineObject *obj_ = source_machine();
     if (!obj_) return;
 
     if (!m_check_flag && obj_->is_info_ready()) {
@@ -2285,7 +2295,7 @@ void SyncAmsInfoDialog::update_show_status()
 
     // blank plate has no valid gcode file
     if (is_must_finish_slice_then_connected_printer()) { return; }
-    MachineObject * obj_ = dev->get_selected_machine();
+    MachineObject * obj_ = source_machine();
     if (!obj_) {
         if (agent) {
             if (agent->is_user_login(provider)) {
@@ -2735,7 +2745,7 @@ void SyncAmsInfoDialog::reset_and_sync_ams_list()
             // update ams data
             DeviceManager *dev_manager = Slic3r::GUI::wxGetApp().getDeviceManager();
             if (!dev_manager) return;
-            MachineObject *obj_        = dev_manager->get_selected_machine();
+            MachineObject *obj_        = source_machine();
             bool is_selector = false;
             if (get_is_double_extruder()) {
                 if (has_selector(obj_)) { // FTS combined view — one dynamic panel when a switch is installed+ready
@@ -2907,7 +2917,7 @@ void SyncAmsInfoDialog::generate_override_fix_ams_list()
                 ams_tip_sizer->Add(m_original_in_override, 0, wxALIGN_LEFT | wxTOP, FromDIP(6));
 
                 if (!m_ams_or_ext_text_in_override) {
-                    auto text = (m_only_exist_ext_spool_flag ? _L("Ext spool") : _L("AMS")) + ":";
+                    auto text = (m_only_exist_ext_spool_flag ? _L("Ext spool") : (m_input_info.machine ? _L("ACE") : _L("AMS"))) + ":";
                     m_ams_or_ext_text_in_override = new wxStaticText(m_fix_filament_panel, wxID_ANY, text);
                     m_ams_or_ext_text_in_override->SetForegroundColour(StateColor::darkModeColorFor(wxColour("#363636"))); // ORCA match label colors
                     m_ams_or_ext_text_in_override->SetFont(::Label::Head_12);

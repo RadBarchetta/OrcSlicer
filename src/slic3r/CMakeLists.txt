@@ -394,6 +394,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/BBLStatusBarPrint.hpp
     GUI/BBLStatusBarPrint.cpp
     GUI/MonitorBasePanel.h
+    GUI/KobraFilamentSync.cpp
+    GUI/KobraFilamentSync.hpp
     GUI/Monitor.cpp
     GUI/Monitor.hpp
     GUI/MonitorPage.cpp

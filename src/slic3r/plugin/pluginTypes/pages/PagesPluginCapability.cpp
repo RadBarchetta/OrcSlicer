@@ -6,6 +6,7 @@
 #include "libslic3r/Utils.hpp"
 #include "slic3r/GUI/GUI.hpp"
 #include "slic3r/GUI/KobraCloudPrintHost.hpp"
+#include "slic3r/GUI/KobraFilamentSync.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
 #include "slic3r/GUI/WebViewDialog.hpp"
 #include <pybind11/eval.h>
@@ -40,7 +41,7 @@ bool dispatch_anycubic_device_message(const PluginCapabilityId& id, const pybind
          || *type == "schnitt_device_fan" || *type == "schnitt_device_temperature"
          || *type == "schnitt_device_motion" || *type == "schnitt_device_ace"
          || *type == "schnitt_device_speed" || *type == "schnitt_device_nozzle"
-         || *type == "schnitt_anycubic_account");
+         || *type == "schnitt_filament_sync" || *type == "schnitt_anycubic_account");
     py::dict api = handler.attr("__func__").attr("__globals__");
     if (!device_message && api.contains("_orc_cloud_print_mapping"))
         return false;
@@ -88,6 +89,14 @@ void PagesPluginCapability::post_message(std::string message)
         if (target.is_object() && target.value("type", "") == "schnitt_print_target")
             GUI::set_kobra_lan_print_target(target.value("lan", false), target.value("host", ""));
         return;
+    }
+    if (id.plugin_key == "anycubic_cloud_any" && id.name == "Anycubic Cloud" &&
+        message.find("schnitt_filament_slots") != std::string::npos) {
+        const auto slots = nlohmann::json::parse(message, nullptr, false);
+        if (slots.is_object() && slots.value("type", "") == "schnitt_filament_slots") {
+            GUI::deliver_kobra_filament_report(slots);
+            return;
+        }
     }
     if (id.plugin_key == "anycubic_cloud_any" && id.name == "Anycubic Cloud" &&
         message.find("schnitt_anycubic_account_result") != std::string::npos) {

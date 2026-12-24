@@ -625,6 +625,22 @@ void MoonrakerPrinterAgent::build_ams_payload(int ams_count, int max_lane_index,
         return;
     }
 
+    apply_ams_trays(*obj, ams_count, max_lane_index, trays, [this](int ams_id) { return ams_unit_name(ams_id); });
+
+    // Set printer_type so update_sync_status() can match it against the preset's printer type.
+    // Without this, the comparison fails and all sync badges are cleared.
+    obj->printer_type = device_info.model_id;
+
+    // SelectMachineDialog blocks printing with "No SD card" unless the storage state is normal.
+    obj->GetStorage()->set_sdcard_state(has_storage.load() ? DevStorage::HAS_SDCARD_NORMAL : DevStorage::NO_SDCARD);
+}
+
+void MoonrakerPrinterAgent::apply_ams_trays(MachineObject&                                machine,
+                                            int                                           ams_count,
+                                            int                                           max_lane_index,
+                                            const std::vector<AmsTrayData>&               trays,
+                                            const std::function<std::string(int ams_id)>& unit_name)
+{
     // Build BBL-format JSON for DevFilaSystemParser::ParseV1_0
     nlohmann::json ams_json = nlohmann::json::object();
     nlohmann::json ams_array = nlohmann::json::array();
@@ -639,7 +655,7 @@ void MoonrakerPrinterAgent::build_ams_payload(int ams_count, int max_lane_index,
         nlohmann::json ams_unit = nlohmann::json::object();
         ams_unit["id"] = std::to_string(ams_id);
         ams_unit["info"] = "0002";  // treat as AMS_LITE 
-        if (const std::string name = ams_unit_name(ams_id); !name.empty()) {
+        if (const std::string name = unit_name(ams_id); !name.empty()) {
             ams_unit["display_name"] = name;
         }
 
@@ -714,32 +730,25 @@ void MoonrakerPrinterAgent::build_ams_payload(int ams_count, int max_lane_index,
     print_json["ams"] = ams_json;
 
     // Call the parser to populate DevFilaSystem
-    DevFilaSystemParser::ParseV1_0(print_json, obj, obj->GetFilaSystem().get(), false);
-    BOOST_LOG_TRIVIAL(info) << "MoonrakerPrinterAgent::build_ams_payload: Parsed " << trays.size() << " trays";
-
-    // Set printer_type so update_sync_status() can match it against the preset's printer type.
-    // Without this, the comparison fails and all sync badges are cleared.
-    obj->printer_type = device_info.model_id;
+    DevFilaSystemParser::ParseV1_0(print_json, &machine, machine.GetFilaSystem().get(), false);
+    BOOST_LOG_TRIVIAL(info) << "MoonrakerPrinterAgent::apply_ams_trays: Parsed " << trays.size() << " trays";
 
     // Set push counters so is_info_ready() returns true for pull-mode agents.
-    if (obj->m_push_count == 0) {
-        obj->m_push_count = 1;
+    if (machine.m_push_count == 0) {
+        machine.m_push_count = 1;
     }
-    if (obj->m_full_msg_count == 0) {
-        obj->m_full_msg_count = 1;
+    if (machine.m_full_msg_count == 0) {
+        machine.m_full_msg_count = 1;
     }
-    obj->last_push_time = std::chrono::system_clock::now();
-
-    // SelectMachineDialog blocks printing with "No SD card" unless the storage state is normal.
-    obj->GetStorage()->set_sdcard_state(has_storage.load() ? DevStorage::HAS_SDCARD_NORMAL : DevStorage::NO_SDCARD);
+    machine.last_push_time = std::chrono::system_clock::now();
 
     // Populate module_vers so is_info_ready() passes the version check.
     // Moonraker printers don't have BBL-style version info, but we need a non-empty map.
-    if (obj->module_vers.empty()) {
+    if (machine.module_vers.empty()) {
         DevFirmwareVersionInfo ota_info;
         ota_info.name = "ota";
         ota_info.sw_ver = "1.0.0";  // Placeholder version for Moonraker printers
-        obj->module_vers.emplace("ota", ota_info);
+        machine.module_vers.emplace("ota", ota_info);
     }
 }
 

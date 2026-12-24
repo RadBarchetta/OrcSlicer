@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <exception>
 #include <future>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -70,6 +71,7 @@
 #include "slic3r/GUI/Widgets/Button.hpp"
 #include "slic3r/plugin/PluginDescriptor.hpp"
 #include "slic3r/plugin/PluginManager.hpp"
+#include "slic3r/plugin/pluginTypes/pages/PagesPluginCapability.hpp"
 #include "slic3r/GUI/KobraCloudPrintHost.hpp"
 
 using json = nlohmann::json;
@@ -79,19 +81,33 @@ namespace GUI {
 
 #define REFRESH_INTERVAL       1000
 
-namespace {
-
 bool kobra_s1_max_preset_selected()
 {
     const auto* presets = wxGetApp().preset_bundle;
     return presets && presets->printers.get_edited_preset().config.opt_string("printer_model") == "Anycubic Kobra S1 Max";
 }
 
+namespace {
+
 const PluginCapabilityId kobra_cloud_page{
     PluginCapabilityType::Pages, "Anycubic Cloud", make_local_plugin_key("anycubic_cloud_any")
 };
 
 } // namespace
+
+bool send_kobra_plugin_message(const std::string& message)
+{
+    const auto page = std::dynamic_pointer_cast<PagesPluginCapability>(PluginManager::instance().get_plugin_capability(kobra_cloud_page));
+    if (!page)
+        return false;
+    try {
+        page->on_message(message);
+        return true;
+    } catch (const std::exception& error) {
+        BOOST_LOG_TRIVIAL(error) << __FUNCTION__ << ": the Anycubic plugin rejected a message: " << error.what();
+    }
+    return false;
+}
 
 bool apply_kobra_cloud_print_host(DynamicPrintConfig& config)
 {
