@@ -218,7 +218,7 @@ class TestKobraLan(TestCase):
 
         page = SimpleNamespace(
             get_config=lambda: {"orc_lan_active": True, "orc_lan_host": "192.168.4.23"},
-            post_message=Mock(),
+            post_message=Mock(), save_config=Mock(),
         )
         api = {"threading": SimpleNamespace(Event=threading.Event, Thread=Mock())}
         with patch.dict(scope, {"api": api, "dispatch_lan": Mock()}):
@@ -227,6 +227,66 @@ class TestKobraLan(TestCase):
             scope["dispatch_lan"].assert_called_once_with(
                 page, {"type": "schnitt_device_info", "host": "192.168.4.23"})
             api["threading"].Thread.return_value.start.assert_called_once()
+
+    def test_polls_pair_once_and_again_only_after_a_refused_session(self):
+        from unittest.mock import patch
+
+        info = {"ctrlType": "lan", "modelId": "20029", "token": "x" * 32, "cn": "A1",
+                "ctrlInfoUrl": "http://192.168.4.23:18910/ctrl"}
+        printer_type = scope["KobraLan"]
+        with (patch.dict(scope, {"api": {}, "lan_json": lambda *_args: dict(info)}),
+              patch.object(printer_type, "pair", side_effect=[{"user": 1}, {"user": 2}, {"user": 3}]) as pair,
+              patch.object(printer_type, "connect") as connect):
+            for _poll in range(3):
+                printer_type("192.168.4.23").__enter__()
+            self.assertEqual(pair.call_count, 1)
+            connect.side_effect = [OSError, None]
+            printer_type("192.168.4.23").__enter__()
+            self.assertEqual(connect.call_args.args, ({"user": 2},))
+            connect.side_effect = None
+            info["cn"] = "B2"
+            printer_type("192.168.4.23").__enter__()
+            self.assertEqual(connect.call_args.args, ({"user": 3},))
+
+    def test_pairing_uses_one_device_id_and_explains_a_refusal(self):
+        import json
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from urllib.parse import parse_qs, urlsplit
+
+        stored = {}
+        page = SimpleNamespace(get_config=lambda: json.dumps(stored), post_message=Mock(),
+                               save_config=lambda value: stored.update(json.loads(value)))
+        paths = []
+
+        def refuse(_host, path, _method):
+            paths.append(path)
+            return {"code": 19002}
+
+        with patch.dict(sys.modules, {"pyaes": Mock()}), patch.dict(scope, {"lan_json": refuse}):
+            for _restart in range(2):
+                with patch.dict(scope, {"api": self.job_api()}):
+                    scope["set_lan_mode"](page, True)
+                    with self.assertRaisesRegex(ValueError, "list of LAN devices is full"):
+                        scope["KobraLan"]("192.168.4.23").pair("x" * 32)
+        ids = {parse_qs(urlsplit(path).query)["did"][0] for path in paths}
+        self.assertEqual((len(paths), ids), (2, {stored["orc_lan_device_id"]}))
+
+    def test_failed_update_says_why(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        page = SimpleNamespace(post_message=Mock())
+        run = lambda target, **_kwargs: SimpleNamespace(start=target)
+        printer = MagicMock()
+        printer.return_value.__exit__.return_value = False
+        printer.return_value.__enter__.side_effect = ValueError("The printer refused LAN pairing (code 7).")
+        with patch.dict(scope, {"api": {"threading": SimpleNamespace(Thread=run)}, "KobraLan": printer}):
+            scope["dispatch_lan"](page, {"type": "schnitt_device_info", "host": "192.168.4.23"})
+        reply = page.post_message.call_args.args[0]
+        self.assertEqual((reply["status"], reply["detail"]), ("failed", "The printer refused LAN pairing (code 7)."))
+        self.assertFalse(page._schnitt_lan_busy)
 
     def test_startup_keeps_cloud_mode_when_last_selected(self):
         from types import SimpleNamespace

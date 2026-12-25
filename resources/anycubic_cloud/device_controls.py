@@ -1128,7 +1128,15 @@ def set_lan_mode(page, enabled):
     api["_orc_lan_mode"] = mode
     api["_orc_lan_target"] = None
     if enabled:
-        last = lan_preferences(page).get("orc_lan_last_print")
+        config = lan_preferences(page)
+        device_id = config.get("orc_lan_device_id")
+        if not isinstance(device_id, str) or not re.fullmatch(r"[0-9A-F]{32}", device_id):
+            from secrets import token_hex
+
+            device_id = token_hex(16).upper()
+            lan_preferences(page, orc_lan_device_id=device_id)
+        api["_orc_lan_device_id"] = device_id
+        last = config.get("orc_lan_last_print")
         api["_orc_lan_last_print"] = last if isinstance(last, dict) else {}
     api["_orc_lan_status"] = lan_status() if enabled else None
     page.post_message({"type": "schnitt_print_target", "lan": enabled})
@@ -1489,6 +1497,9 @@ def lan_json(host, path, method="GET"):
         connection.close()
 
 
+LAN_PAIRING_LIMIT = 19002
+
+
 class KobraLan:
     def __init__(self, host):
         import queue
@@ -1499,15 +1510,40 @@ class KobraLan:
         self.started = False
         self.reports = {}
 
-    def __enter__(self):
+    def pair(self, token):
+        """Ask the printer for broker credentials.
+
+        The printer registers each device ID that pairs and refuses new ones once its list is full, so this
+        always uses the same ID, and the credentials are kept for later connections.
+        """
         import base64
         from hashlib import md5
         import secrets
-        import ssl
         import string
-        from urllib.parse import urlencode, urlsplit
+        from urllib.parse import urlencode
         import pyaes
-        import paho.mqtt.client as mqtt
+
+        ts = str(int(time.time() * 1000))
+        nonce = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(6))
+        did = api.setdefault("_orc_lan_device_id", secrets.token_hex(16).upper())
+        signature = md5((md5(token[:16].encode()).hexdigest() + ts + nonce).encode()).hexdigest()
+        reply = lan_json(self.host, "/ctrl?" + urlencode(dict(ts=ts, nonce=nonce, sign=signature, did=did)), "POST")
+        data = reply.get("data")
+        if reply.get("code") == LAN_PAIRING_LIMIT:
+            raise ValueError("The printer's list of LAN devices is full. Restart the printer, then click Connect.")
+        if reply.get("code") != 200 or not isinstance(data, dict):
+            raise ValueError(f"The printer refused LAN pairing (code {reply.get('code')}).")
+        iv = data["token"].encode()[:16].ljust(16, b"\0")
+        ciphertext = base64.b64decode(data["info"], validate=True)
+        cipher = pyaes.AESModeOfOperationCBC(token[16:].encode(), iv=iv)
+        plain = b"".join(cipher.decrypt(ciphertext[i:i + 16]) for i in range(0, len(ciphertext), 16))
+        padding = plain[-1] if plain else 0
+        if not 1 <= padding <= 16 or not plain.endswith(bytes([padding]) * padding):
+            raise ValueError("Invalid broker credentials.")
+        return json.loads(plain[:-padding])
+
+    def __enter__(self):
+        from urllib.parse import urlsplit
 
         self.discovery = lan_json(self.host, "/info")
         if self.discovery.get("ctrlType") != "lan":
@@ -1518,22 +1554,28 @@ class KobraLan:
         control = urlsplit(self.discovery.get("ctrlInfoUrl") or "")
         if not isinstance(token, str) or len(token) != 32 or control.path != "/ctrl":
             raise ValueError("Invalid LAN pairing response.")
-        ts = str(int(time.time() * 1000))
-        nonce = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(6))
-        did = "".join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(32))
-        signature = md5((md5(token[:16].encode()).hexdigest() + ts + nonce).encode()).hexdigest()
-        reply = lan_json(self.host, "/ctrl?" + urlencode(dict(ts=ts, nonce=nonce, sign=signature, did=did)), "POST")
-        data = reply.get("data")
-        if reply.get("code") != 200 or not isinstance(data, dict):
-            raise ValueError("The printer refused LAN pairing.")
-        iv = data["token"].encode()[:16].ljust(16, b"\0")
-        ciphertext = base64.b64decode(data["info"], validate=True)
-        cipher = pyaes.AESModeOfOperationCBC(token[16:].encode(), iv=iv)
-        plain = b"".join(cipher.decrypt(ciphertext[i:i + 16]) for i in range(0, len(ciphertext), 16))
-        padding = plain[-1] if plain else 0
-        if not 1 <= padding <= 16 or not plain.endswith(bytes([padding]) * padding):
-            raise ValueError("Invalid broker credentials.")
-        credentials = json.loads(plain[:-padding])
+        # A different printer at this address reports a different serial number.
+        key = (self.host, self.discovery.get("cn"))
+        known = api.get("_orc_lan_pairing")
+        if known and known[0] == key:
+            try:
+                return self.connect(known[1])
+            except Exception:
+                # The printer may have dropped these credentials, for example when it restarted.
+                api["_orc_lan_pairing"] = None
+                self.client, self.started = None, False
+                self.inbox.queue.clear()
+        credentials = self.pair(token)
+        self.connect(credentials)
+        api["_orc_lan_pairing"] = (key, credentials)
+        return self
+
+    def connect(self, credentials):
+        import secrets
+        import ssl
+        from urllib.parse import urlsplit
+        import paho.mqtt.client as mqtt
+
         broker = urlsplit(credentials["broker"])
         device_id = credentials["deviceId"]
         if broker.scheme not in ("mqtt", "mqtts") or (broker.port or 9883) != 9883:
