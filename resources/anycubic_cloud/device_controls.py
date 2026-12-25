@@ -1796,9 +1796,11 @@ class KobraLan:
         if not project or self.idle():
             raise ValueError("The print speed can only change during a print.")
         data = {"settings": {"print_speed_mode": mode}}
-        task_id = project.get("task_id", project.get("taskid"))
+        # As in Anycubic Slicer Next, the print report's ID comes first. 0 means that a local job has no ID.
+        reported = ((self.reports.get("print") or {}).get("taskid"), project.get("taskid"), project.get("task_id"))
+        task_id = next((str(value) for value in reported if str(value or "0") != "0"), None)
         if task_id is not None:
-            data["taskid"] = str(task_id)
+            data["taskid"] = task_id
         self.command("print", "update", data)
         return self.snapshot()["speed_mode"] == mode
 
@@ -1825,6 +1827,8 @@ class KobraLan:
 
 LAST_PRINT_SAVE_INTERVAL = 60
 LAST_PRINT_MAX_GAP = 90
+# Details that some polls of a running print miss, because the printer sends them in its own time.
+KEPT_METRICS = ("elapsed", "filament_mm", "layer", "total_layers")
 
 
 def track_last_print(page, host, job):
@@ -1835,6 +1839,7 @@ def track_last_print(page, host, job):
     now = time.time()
     if job["active"]:
         used = {key: job["metrics"][key] for key in ("elapsed", "filament_mm") if key in job["metrics"]}
+        kept = {key: (job["metrics"][key], now) for key in KEPT_METRICS if key in job["metrics"]}
         same = (last and not last.get("ended") and (last.get("id"), last.get("name")) == (job["id"], job["name"])
                 and used.get("elapsed", inf) >= last.get("elapsed", 0))
         save = not same or now - last.get("saved", 0) >= LAST_PRINT_SAVE_INTERVAL
@@ -1845,6 +1850,7 @@ def track_last_print(page, host, job):
         save = True
     else:
         save = False
+    api["_orc_lan_metrics"] = {**(api.get("_orc_lan_metrics") or {} if same else {}), **kept} if job["active"] else {}
     if save:
         last["saved"] = now
         lan_preferences(page, orc_lan_last_print=last)
@@ -1862,7 +1868,11 @@ def lan_status(snapshot=None):
                "speed_mode": snapshot.get("speed_mode")}
     if active:
         current.update(file=job.get("name"), progress=job.get("progress"))
-        fill_print_gaps(current, job.get("metrics", {}))
+        metrics = job.get("metrics", {})
+        if job.get("activity") in ("Printing", "Paused"):
+            metrics = {**{key: value for key, (value, seen) in (api.get("_orc_lan_metrics") or {}).items()
+                          if time.time() - seen <= LAST_PRINT_MAX_GAP}, **metrics}
+        fill_print_gaps(current, metrics)
     else:
         last = api.get("_orc_lan_last_print") or {}
         current.update(elapsed=last.get("elapsed"), filament_mm=last.get("filament_mm"),

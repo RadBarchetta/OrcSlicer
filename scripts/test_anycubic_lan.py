@@ -268,6 +268,14 @@ class TestKobraLan(TestCase):
             self.assertTrue(printer.set_speed(3))
             printer.command.assert_called_once_with(
                 "print", "update", {"taskid": "-1", "settings": {"print_speed_mode": 3}})
+            for project, report, expected in (({"task_id": 0}, {"taskid": "-1734"}, {"taskid": "-1734"}),
+                                              ({"task_id": 0}, {}, {})):
+                with self.subTest(project=project, report=report):
+                    other = self.lan_printer({"state": "busy", "print_speed_mode": 2, "project": project})
+                    other.reports["print"] = report
+                    self.assertTrue(other.set_speed(3))
+                    other.command.assert_called_once_with(
+                        "print", "update", {**expected, "settings": {"print_speed_mode": 3}})
             for mode in (0, 4, True, "2"):
                 with self.subTest(mode=mode), self.assertRaises(ValueError):
                     printer.set_speed(mode)
@@ -311,6 +319,29 @@ class TestKobraLan(TestCase):
         self.assertEqual(snapshot["nozzle"], {"diameter": 0.6, "material": 2})
         self.assertEqual(snapshot["speed_mode"], 3)
         self.assertEqual(snapshot["readings"], {**replies["fan"], **replies["tempature"]})
+
+    def test_running_print_keeps_details_that_a_poll_misses(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        page = SimpleNamespace(get_config=lambda: "{}", save_config=Mock())
+        clock = SimpleNamespace(time=Mock())
+
+        def poll(at, name="part.gcode", activity="Printing", **metrics):
+            clock.time.return_value = at
+            job = {"id": -1, "name": name, "active": True, "activity": activity, "metrics": metrics}
+            scope["track_last_print"](page, "192.168.4.23", job)
+            shown = scope["lan_status"]({"job": job})["print"]
+            return tuple(shown.get(key) for key in ("elapsed", "filament_mm", "layer", "total_layers"))
+
+        with patch.dict(scope, {"api": self.job_api(), "time": clock}):
+            self.assertEqual(poll(1000, elapsed=4, filament_mm=500, layer=7, total_layers=90), (4, 500, 7, 90))
+            self.assertEqual(poll(1003), (4, 500, 7, 90))
+            self.assertEqual(poll(1006, layer=8), (4, 500, 8, 90))
+            self.assertEqual(poll(1100)[:2], (None, None))
+            self.assertEqual(poll(1103, elapsed=6), (6, None, None, None))
+            self.assertEqual(poll(1106, activity="Heating"), (None, None, None, None))
+            self.assertEqual(poll(1109, name="next.gcode"), (None, None, None, None))
 
     def test_last_print_stays_until_the_next_one_starts(self):
         import json
