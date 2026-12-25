@@ -179,6 +179,12 @@ def reported_nozzle(properties):
     return {"diameter": diameter, "material": material}
 
 
+def nozzle_matches(reported, requested):
+    """Firmware can leave out the material."""
+    return (reported is not None and reported["diameter"] == requested["diameter"] and
+            reported["material"] in (None, requested["material"]))
+
+
 def requested_nozzle(message):
     diameter, material = message.get("diameter"), message.get("material")
     if type(material) is not int or type(diameter) not in (int, float) or diameter not in KOBRA_NOZZLES.get(material, ()):
@@ -683,7 +689,7 @@ def send_reported_setting(state, printer, token, topic_kind, order, payload, con
             **({} if payload is None else {"data": payload}), **order_fields,
         }, token=token, timeout=6)
         if response.get("code") != 1:
-            return "failed"
+            raise RuntimeError(f"Code {response.get('code')}: {response.get('msg')}")
         return "setting_confirmed" if response_ready.wait(timeout) else "setting_unconfirmed"
     finally:
         client.message_callback_remove(topic)
@@ -731,10 +737,16 @@ def set_cloud_nozzle(state, printer, token, nozzle):
         return "nozzle_not_idle"
     properties = read_cloud_properties(printer, token)
     status = send_reported_setting(state, printer, token, "properties", 1253, nozzle_payload(nozzle, properties),
-                                   lambda data: reported_nozzle(data) == nozzle)
-    if status == "setting_unconfirmed" and reported_nozzle(read_cloud_properties(printer, token)) == nozzle:
-        status = "setting_confirmed"
-    api.pop("_orc_cloud_properties", None)
+                                   lambda data: nozzle_matches(reported_nozzle(data), nozzle))
+    if status == "setting_unconfirmed":
+        # Anycubic Cloud can take a few seconds to show the new setting.
+        for wait in (0, 2, 3):
+            time.sleep(wait)
+            if nozzle_matches(reported_nozzle(read_cloud_properties(printer, token)), nozzle):
+                status = "setting_confirmed"
+                break
+    if status == "setting_confirmed":
+        api.pop("_orc_cloud_properties", None)
     return status
 
 
@@ -1419,6 +1431,8 @@ def dispatch(page, message):
                 name, value = ("speed", {"mode": speed_mode}) if is_speed else ("nozzle", {"nozzle": nozzle})
                 status = (set_cloud_speed(state, printer, token, speed_mode) if is_speed else
                           set_cloud_nozzle(state, printer, token, nozzle))
+                if is_nozzle and status == "setting_unconfirmed":
+                    value = {"nozzle": cloud_nozzle(printer, token)}
                 post({"setting_confirmed": name + "_state", "setting_unconfirmed": name + "_unconfirmed",
                       "no_setting_connection": "no_" + name + "_connection"}.get(status, status), **value)
                 return
@@ -1481,8 +1495,9 @@ def dispatch(page, message):
                  motion_ready=motion_idle(detail, printer), nozzle=nozzle_reading,
                  material_boxes=material_boxes(detail, live_boxes),
                  rack={"type": spool.get("type"), "color": spool.get("color")})
-        except Exception:
-            post("failed", **(lifetime_totals(printer_id) if action == "schnitt_device_info" else {}))
+        except Exception as error:
+            post("failed", **(lifetime_totals(printer_id) if action == "schnitt_device_info" else
+                              {"detail": str(error)[:200]} if is_speed or is_nozzle else {}))
         finally:
             page._schnitt_device_busy = False
             if result is not None:
@@ -1816,8 +1831,8 @@ class KobraLan:
         msgid = self.publish(kind, action, data)
         reply = self.collect(timeout, lambda report: report.get("msgid") == msgid and
                              report.get("type") == kind and report.get("state") in ("done", "success", "updated", "failed"))
-        if reply is not None and (reply.get("state") == "failed" or reply.get("code") not in (0, 200)):
-            raise ValueError("The printer refused the LAN command.")
+        if reply is not None and (reply.get("state") == "failed" or reply.get("code") not in (None, 0, 200)):
+            raise ValueError(f"The printer refused the LAN command (code {reply.get('code')}).")
         self.reports.clear()
         self.refresh()
         return reply is not None
@@ -1842,7 +1857,7 @@ class KobraLan:
         if not self.idle():
             raise ValueError("The printer must be idle to change its nozzle setting.")
         self.command("properties", "write", nozzle_payload(nozzle, self.reports.get("properties")))
-        return self.snapshot()["nozzle"] == nozzle
+        return nozzle_matches(self.snapshot()["nozzle"], nozzle)
 
     def set_control(self, operation, name, value):
         if operation == "light" and type(value) is bool:
@@ -1967,8 +1982,8 @@ def dispatch_lan(page, message):
             status, fields = "missing_dependency", {}
         except PermissionError:
             status, fields = "permission_required", {}
-        except (ValueError, KeyError, TypeError):
-            status, fields = "failed", {}
+        except (ValueError, KeyError, TypeError) as error:
+            status, fields = "failed", {"detail": str(error)[:200]}
         except Exception:
             status, fields = "unavailable", {}
         else:

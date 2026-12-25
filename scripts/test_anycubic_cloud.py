@@ -145,6 +145,16 @@ class TestAnycubicCloud(TestCase):
         self.assertEqual((result["status"], result["nozzle"]), ("nozzle_state", {"diameter": 0.6, "material": 2}))
         self.assertEqual(sent, [{"order_id": 1253, "printer_id": 7, "data": {
             "hardware_settings": {"diameter": "0.6", "material": 2}, "head_channel_count": 1}}])
+        # Without a change on the printer, the answer names the nozzle it still reports.
+        clock = SimpleNamespace(sleep=Mock(), monotonic=lambda: 0, time=lambda: 0)
+        with patch.dict(self.scope, {"time": clock}):
+            result, _ = self.order(lambda _body: None, {"hardware_settings": {"diameter": "0.4"}},
+                                   type="schnitt_device_nozzle", diameter=0.6, material=2)
+            self.assertEqual((result["status"], result["nozzle"]),
+                             ("nozzle_unconfirmed", {"diameter": 0.4, "material": None}))
+            result, _ = self.order(lambda _body: None, {"hardware_settings": {"diameter": "0.6"}},
+                                   type="schnitt_device_nozzle", diameter=0.6, material=2)
+            self.assertEqual(result["status"], "nozzle_state")
         result, sent = self.order(reply, type="schnitt_device_nozzle", diameter=0.25, material=2)
         self.assertEqual((result["status"], sent), ("invalid_nozzle", []))
 

@@ -673,26 +673,54 @@
     note.className = 'muted choice-hint';
     note.textContent = hint;
     dialog.actions.before(label, note);
+    const known = new Set(options.map(([key]) => key));
+    let current = null;
+    let pending;
+    function report(text) {
+      window.clearTimeout(pending);
+      pending = undefined;
+      note.textContent = text;
+      dialog.save.disabled = button.disabled;
+    }
+    dialog.dialog.addEventListener('close', () => report(hint));
     const button = tileAction(tile, '', () => {
+      // The printer can report a value that is not on the list, or none.
+      select.querySelector('[data-reported]')?.remove();
+      if (!known.has(current)) {
+        const reported = new Option(current ? value.textContent + ' (current)' : 'Not reported by the printer', current ?? '');
+        reported.dataset.reported = '';
+        select.prepend(reported);
+      }
       select.value = current ?? '';
       dialog.dialog.showModal();
       select.focus();
     });
     button.className = 'tile-hit';
-    let current = null;
     dialog.form.addEventListener('submit', event => {
       event.preventDefault();
-      if (selectedPrinter === null || button.disabled) return;
-      if (select.value && select.value !== current) {
-        if (deviceRequestTimer && (!backgroundDetails || queuedCommand)) return;
-        sendDevice({...command(select.value), printer_id: selectedPrinter});
+      if (selectedPrinter === null || button.disabled || pending) return;
+      if (!select.value || select.value === current) {
+        dialog.dialog.close();
+        return;
       }
-      dialog.dialog.close();
+      if (deviceRequestTimer && (!backgroundDetails || queuedCommand)) {
+        report('Another request is still running. Try again in a moment.');
+        return;
+      }
+      pending = window.setTimeout(() => report('The request timed out.'), 45000);
+      note.textContent = 'Waiting for the printer to confirm…';
+      dialog.save.disabled = true;
+      sendDevice({...command(select.value), printer_id: selectedPrinter});
     });
-    return {tile, show(key, text, enabled, reason) {
+    return {tile, finish(problem) {
+      if (!pending) return;
+      if (problem) report(problem);
+      else dialog.dialog.close();
+    }, show(key, text, enabled, reason) {
       current = key;
       value.textContent = text;
-      button.disabled = dialog.save.disabled = !enabled;
+      button.disabled = !enabled;
+      dialog.save.disabled = !enabled || Boolean(pending);
       button.title = enabled ? '' : reason;
       button.setAttribute('aria-label', 'Change ' + title.toLowerCase() + ', now ' + (key ? text : 'unknown'));
     }};
@@ -709,6 +737,11 @@
       return {type: 'schnitt_device_nozzle', diameter, material};
     });
   status.append(nozzleControl.tile, speedControl.tile, lightTile);
+  const choiceControls = {schnitt_device_speed: speedControl, schnitt_device_nozzle: nozzleControl};
+  function nozzleText(reported) {
+    const {diameter, material} = reported;
+    return [diameter + ' mm', {1: 'brass', 2: 'steel'}[material] || (material ? 'material ' + material : '')].join(' ').trim();
+  }
   function showChoices() {
     const connected = selectedPrinter !== null && printerOnline;
     // The speed belongs to a print. Between prints, a report can still name the mode of the last one.
@@ -717,7 +750,7 @@
                       connected && jobRunning,
                       'Available during a print.');
     nozzleControl.show(nozzle && nozzle.diameter + '/' + nozzle.material,
-                       nozzle ? [nozzle.diameter + ' mm', {1: 'brass', 2: 'steel'}[nozzle.material]].filter(Boolean).join(' ') : '—',
+                       nozzle ? nozzleText(nozzle) : '—',
                        connected && motionReady && !jobRunning, 'Available when the printer is idle.');
   }
   const deviceButtons = [lightToggle, control.save];
@@ -1409,6 +1442,8 @@
         heaterLimits = message.heater_limits || {};
         motionReady = message.motion_ready === true;
         if (message.nozzle) nozzle = message.nozzle;
+        choiceControls[message.action]?.finish(message.confirmed ? '' : 'The printer did not confirm the change.' +
+          (message.action === 'schnitt_device_nozzle' && nozzle ? ' It still reports ' + nozzleText(nozzle) + '.' : ''));
         if (!backgroundDetails) motionStatus.textContent = motionReady ? 'Check nozzle and bed clearance before moving.' :
                                                 'Axis controls are available when the printer is idle.';
         const boxes = message.material_boxes || [];
@@ -1484,7 +1519,8 @@
           speed_no_job: 'The print speed can only change during a print.',
           invalid_speed: 'Choose Silent, Standard or Sport.',
           nozzle_state: 'Printer reports the new nozzle setting.',
-          nozzle_unconfirmed: 'The nozzle request was sent, but the printer did not confirm it.',
+          nozzle_unconfirmed: 'The nozzle request was sent, but the printer did not confirm it.' +
+            (message.nozzle ? ' It still reports ' + nozzleText(message.nozzle) + '.' : ''),
           no_nozzle_connection: 'Live printer monitoring is unavailable. No nozzle command was sent.',
           nozzle_not_idle: 'The nozzle setting can only change while the printer is idle.',
           invalid_nozzle: 'Choose a nozzle made for the Kobra S1 Max.',
@@ -1513,6 +1549,9 @@
           offline: 'The printer is offline.',
           failed: 'Anycubic Cloud did not complete the request.'
         };
+        choiceControls[message.action]?.finish(['speed_state', 'nozzle_state'].includes(message.status) ? '' :
+          [(lanActive ? lanStatus.textContent : messages[message.status]) || messages.failed, message.detail]
+            .filter(Boolean).join(' '));
         finishDevice(backgroundDetails ? null : messages[message.status] || messages.failed, message.action === 'schnitt_device_motion',
                      message.action === 'schnitt_device_ace', ['fan_state', 'temperature_state'].includes(message.status));
         if (['ace_requested', 'rack_requested'].includes(message.status) && !deviceRequestTimer)
