@@ -1163,7 +1163,7 @@ def restore_lan_printer(page):
                 return
             if getattr(page, "_schnitt_lan_error", None) in ("permission_required", "missing_dependency"):
                 return
-            if not getattr(page, "_schnitt_lan_busy", False):
+            if not lan_busy(page):
                 dispatch_lan(page, request)
 
     api["threading"].Thread(target=retry, name="orc-kobra-lan-reconnect", daemon=True).start()
@@ -1224,12 +1224,12 @@ def dispatch_filament_sync(page, message):
         try:
             # The Device page polls the printer over the same connection.
             deadline = time.monotonic() + 10
-            while getattr(page, busy_flag, False):
+            while lan_busy(page) if mode is not None else getattr(page, busy_flag, False):
                 if time.monotonic() >= deadline:
                     status = "busy"
                     return
                 time.sleep(0.1)
-            setattr(page, busy_flag, True)
+            setattr(page, busy_flag, [time.monotonic()])
             claimed = True
             if mode is None:
                 status, fields = cloud_filament_slots()
@@ -1932,17 +1932,28 @@ def lan_status(snapshot=None):
     }
 
 
+LAN_REQUEST_LIMIT = 120
+
+
+def lan_busy(page):
+    """Whether a LAN request is running. One that never returned must not block every later one."""
+    started = getattr(page, "_schnitt_lan_busy", None)
+    return bool(started) and time.monotonic() - started[0] < LAN_REQUEST_LIMIT
+
+
 def dispatch_lan(page, message):
     host = message.get("host")
     action = message["type"]
     mode = api.get("_orc_lan_mode")
+
+    claim = [time.monotonic()]
 
     def result(status, **fields):
         if api.get("_orc_lan_mode") is mode:
             page.post_message({"type": "schnitt_device_result", "transport": "lan", "host": host,
                                "action": action, "status": status, **fields})
 
-    if getattr(page, "_schnitt_lan_busy", False):
+    if lan_busy(page):
         result("busy")
         return
 
@@ -1982,7 +1993,7 @@ def dispatch_lan(page, message):
                 "rack": {"type": rack.get("type"), "color": rack.get("color")},
                 "nozzle": snapshot["nozzle"], "coordinates": snapshot["position"], "confirmed": confirmed,
             }
-            if api.get("_orc_lan_mode") is mode:
+            if api.get("_orc_lan_mode") is mode and page._schnitt_lan_busy is claim:
                 api["_orc_lan_target"] = (mode, host)
                 lan_preferences(page, orc_lan_host=address)
                 track_last_print(page, address, snapshot["job"])
@@ -1998,8 +2009,9 @@ def dispatch_lan(page, message):
             status, fields = "failed", {"detail": detail[:200]}
         except Exception as error:
             status, fields = "unavailable", {"detail": f"{type(error).__name__}: {error}"[:200]}
-        finally:
-            page._schnitt_lan_busy = False
+        if page._schnitt_lan_busy is not claim:
+            return
+        page._schnitt_lan_busy = None
         if status == "unavailable" and api.get("_orc_lan_mode") is mode:
             api["_orc_lan_target"] = None
             page.post_message({"type": "schnitt_print_target", "lan": True})
@@ -2008,11 +2020,11 @@ def dispatch_lan(page, message):
         page._schnitt_lan_error = status
         result(status, **fields)
 
-    page._schnitt_lan_busy = True
+    page._schnitt_lan_busy = claim
     try:
         api["threading"].Thread(target=work, name="orc-kobra-lan", daemon=True).start()
     except Exception:
-        page._schnitt_lan_busy = False
+        page._schnitt_lan_busy = None
         result("unavailable")
 
 def flv_avc_packets(stream):

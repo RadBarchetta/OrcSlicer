@@ -273,6 +273,33 @@ class TestKobraLan(TestCase):
         ids = {parse_qs(urlsplit(path).query)["did"][0] for path in paths}
         self.assertEqual((len(paths), ids), (2, {stored["orc_lan_device_id"]}))
 
+    def test_stuck_request_does_not_block_later_ones(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        page, workers = SimpleNamespace(post_message=Mock()), []
+        thread = lambda target, **_kwargs: SimpleNamespace(start=lambda: workers.append(target))
+        clock = SimpleNamespace(monotonic=Mock(return_value=1000))
+        printer = MagicMock()
+        printer.return_value.__exit__.return_value = False
+        printer.return_value.__enter__.side_effect = ValueError("late")
+        request = {"type": "schnitt_device_info", "host": "192.168.4.23"}
+        with patch.dict(scope, {"api": {"threading": SimpleNamespace(Thread=thread)}, "time": clock, "KobraLan": printer}):
+            scope["dispatch_lan"](page, request)
+            clock.monotonic.return_value = 1030
+            scope["dispatch_lan"](page, request)
+            self.assertEqual((len(workers), page.post_message.call_args.args[0]["status"]), (1, "busy"))
+            clock.monotonic.return_value = 1121
+            scope["dispatch_lan"](page, request)
+            self.assertEqual(len(workers), 2)
+            # The stuck request returns after all, while the later one is still running.
+            page.post_message.reset_mock()
+            workers[0]()
+            page.post_message.assert_not_called()
+            self.assertTrue(scope["lan_busy"](page))
+            workers[1]()
+            self.assertFalse(scope["lan_busy"](page))
+
     def test_failed_update_says_why(self):
         from types import SimpleNamespace
         from unittest.mock import MagicMock, patch
@@ -286,7 +313,7 @@ class TestKobraLan(TestCase):
             scope["dispatch_lan"](page, {"type": "schnitt_device_info", "host": "192.168.4.23"})
         reply = page.post_message.call_args.args[0]
         self.assertEqual((reply["status"], reply["detail"]), ("failed", "The printer refused LAN pairing (code 7)."))
-        self.assertFalse(page._schnitt_lan_busy)
+        self.assertFalse(scope["lan_busy"](page))
 
     def test_startup_keeps_cloud_mode_when_last_selected(self):
         from types import SimpleNamespace
