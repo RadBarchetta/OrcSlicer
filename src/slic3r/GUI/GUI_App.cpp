@@ -280,6 +280,7 @@
 #ifdef __WXMSW__
 #include <dbt.h>
 #include <shlobj.h>
+#include <wx/msw/registry.h>
 
 #ifdef __WINDOWS__
 #ifdef _MSW_DARK_MODE
@@ -426,12 +427,17 @@ std::string VersionInfo::convert_short_version(std::string full_version)
 }
 
 #ifdef _WIN32
+// Orc Slicer's own ProgID, so that it doesn't share file associations with an installed OrcaSlicer.
+static constexpr const wchar_t* FILE_PROG_ID = L"Orc.Slicer.1";
+static void update_legacy_file_associations();
+static void load_installer_file_associations(AppConfig& app_config);
+
 bool is_associate_files(std::wstring extend)
 {
     wchar_t app_path[MAX_PATH];
     ::GetModuleFileNameW(nullptr, app_path, sizeof(app_path));
 
-    std::wstring prog_id             = L" Orca.Slicer.1";
+    std::wstring prog_id             = FILE_PROG_ID;
     std::wstring reg_base            = L"Software\\Classes";
     std::wstring reg_extension       = reg_base + L"\\." + extend;
 
@@ -3484,8 +3490,12 @@ bool GUI_App::on_init_inner()
 
     if (is_editor()) {
 #ifdef __WXMSW__
+        update_legacy_file_associations();
+        load_installer_file_associations(*app_config);
         if (app_config->get("associate_3mf") == "true")
             associate_files(L"3mf");
+        if (app_config->get("associate_drc") == "true")
+            associate_files(L"drc");
         if (app_config->get("associate_stl") == "true")
             associate_files(L"stl");
         if (app_config->get("associate_step") == "true") {
@@ -10405,7 +10415,8 @@ static bool del_win_registry(HKEY hkeyHive, const wchar_t *pszVar, const wchar_t
     if ((iRC != ERROR_SUCCESS) && !bDidntExist)
         return false;
 
-    if (!bDidntExist) {
+    // Another program, such as OrcaSlicer, may have taken over the key.
+    if (!bDidntExist && dwType == REG_SZ && ::wcscmp(szValueCurrent, pszValue) == 0) {
         iRC      = ::RegDeleteKeyExW(hkeyHive, pszVar, KEY_ALL_ACCESS, 0);
         if (iRC == ERROR_SUCCESS) {
             return true;
@@ -10413,6 +10424,46 @@ static bool del_win_registry(HKEY hkeyHive, const wchar_t *pszVar, const wchar_t
     }
 
     return false;
+}
+
+// Up to 1.2.1 the executable was orca-slicer.exe and used OrcaSlicer's ProgID. Point the entries that still
+// open that executable in our folder to the current one; entries of an installed OrcaSlicer are left alone.
+static void update_legacy_file_associations()
+{
+    if (is_running_in_msix())
+        return;
+    wchar_t app_path[MAX_PATH];
+    ::GetModuleFileNameW(nullptr, app_path, MAX_PATH);
+
+    const std::wstring old_path = (boost::filesystem::path(app_path).parent_path() / L"orca-slicer.exe").wstring();
+    const std::wstring command  = L"\"" + std::wstring(app_path) + L"\" \"%1\"";
+
+    bool changed = false;
+    for (const wchar_t* key : {L" Orca.Slicer.1", L"Applications\\orca-slicer.exe"}) {
+        const std::wstring reg_command = std::wstring(L"Software\\Classes\\") + key + L"\\Shell\\Open\\Command";
+        wchar_t current[1000];
+        DWORD   size = sizeof(current);
+        if (::RegGetValueW(HKEY_CURRENT_USER, reg_command.c_str(), nullptr, RRF_RT_REG_SZ, nullptr, current, &size) == ERROR_SUCCESS &&
+            boost::istarts_with(std::wstring(current), L"\"" + old_path + L"\""))
+            changed |= set_into_win_registry(HKEY_CURRENT_USER, reg_command.c_str(), command.c_str());
+    }
+    if (changed)
+        ::SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+}
+
+// Take over the answers from the installer's file association page (scripts/nsis_file_associations.nsh), so
+// that Preferences shows them and an old setting doesn't undo them.
+static void load_installer_file_associations(AppConfig& app_config)
+{
+    wxRegKey key(wxRegKey::HKCU, L"Software\\Orc Slicer\\FileAssociations");
+    if (!key.Exists())
+        return;
+    for (const char* type : {"3mf", "stl", "step", "drc"}) {
+        long associate = 0;
+        if (key.HasValue(type) && key.QueryValue(type, &associate))
+            app_config.set(std::string("associate_") + type, associate != 0 ? "true" : "false");
+    }
+    key.DeleteSelf();
 }
 
 #endif // __WXMSW__
@@ -10428,7 +10479,7 @@ void GUI_App::associate_files(std::wstring extend)
     ::GetModuleFileNameW(nullptr, app_path, sizeof(app_path));
 
     std::wstring prog_path = L"\"" + std::wstring(app_path) + L"\"";
-    std::wstring prog_id = L" Orca.Slicer.1";
+    std::wstring prog_id = FILE_PROG_ID;
     std::wstring prog_desc = wxString(SLIC3R_APP_NAME).ToStdWstring();
     std::wstring prog_command = prog_path + L" \"%1\"";
     std::wstring reg_base = L"Software\\Classes";
@@ -10455,7 +10506,7 @@ void GUI_App::disassociate_files(std::wstring extend)
     ::GetModuleFileNameW(nullptr, app_path, sizeof(app_path));
 
     std::wstring prog_path = L"\"" + std::wstring(app_path) + L"\"";
-    std::wstring prog_id = L" Orca.Slicer.1";
+    std::wstring prog_id = FILE_PROG_ID;
     std::wstring prog_desc = wxString(SLIC3R_APP_NAME).ToStdWstring();
     std::wstring prog_command = prog_path + L" \"%1\"";
     std::wstring reg_base = L"Software\\Classes";
@@ -10469,10 +10520,10 @@ void GUI_App::disassociate_files(std::wstring extend)
     bool is_associate_3mf  = app_config->get("associate_3mf") == "true";
     bool is_associate_stl  = app_config->get("associate_stl") == "true";
     bool is_associate_step = app_config->get("associate_step") == "true";
-    if (!is_associate_3mf && !is_associate_stl && !is_associate_step)
+    bool is_associate_drc  = app_config->get("associate_drc") == "true";
+    if (!is_associate_3mf && !is_associate_stl && !is_associate_step && !is_associate_drc)
     {
         is_new |= del_win_registry(HKEY_CURRENT_USER, reg_prog_id.c_str(), prog_desc.c_str());
-        is_new |= del_win_registry(HKEY_CURRENT_USER, reg_prog_id.c_str(), L"OrcaSlicer");
         is_new |= del_win_registry(HKEY_CURRENT_USER, reg_prog_id_command.c_str(), prog_command.c_str());
     }
 

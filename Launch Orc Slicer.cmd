@@ -1,6 +1,6 @@
 @echo off
 setlocal
-set "ORC_EXE=%~dp0build\src\Release\orca-slicer.exe"
+set "ORC_EXE=%~dp0build\src\Release\orc-slicer.exe"
 set "ORC_PROFILE=%~dp0deps\build\anycubic-plugin-test\data"
 if not exist "%ORC_EXE%" (
     echo The Orc Slicer release executable is missing.
