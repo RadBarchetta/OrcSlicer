@@ -1,4 +1,5 @@
-from io import BytesIO
+from contextlib import redirect_stderr
+from io import BytesIO, StringIO
 from pathlib import Path
 from unittest import TestCase, main
 from unittest.mock import Mock
@@ -137,7 +138,11 @@ class TestKobraLan(TestCase):
             except (TypeError, ValueError):
                 return None
 
-        return {"_as_float": as_float, "_find": lambda *_args: None, **extra}
+        def as_int(value):
+            number = as_float(value)
+            return None if number is None else int(number)
+
+        return {"_as_float": as_float, "_as_int": as_int, "_find": lambda *_args: None, **extra}
 
     def lan_print(self, name, project, report=None, **extra):
         from unittest.mock import patch
@@ -214,7 +219,7 @@ class TestKobraLan(TestCase):
 
         page = SimpleNamespace(
             get_config=lambda: {"orc_lan_active": True, "orc_lan_host": "192.168.4.23"},
-            post_message=Mock(),
+            post_message=Mock(), save_config=Mock(),
         )
         api = {"threading": SimpleNamespace(Event=threading.Event, Thread=Mock())}
         with patch.dict(scope, {"api": api, "dispatch_lan": Mock()}):
@@ -223,6 +228,96 @@ class TestKobraLan(TestCase):
             scope["dispatch_lan"].assert_called_once_with(
                 page, {"type": "schnitt_device_info", "host": "192.168.4.23"})
             api["threading"].Thread.return_value.start.assert_called_once()
+
+    def test_polls_pair_once_and_again_only_after_a_refused_session(self):
+        from unittest.mock import patch
+
+        info = {"ctrlType": "lan", "modelId": "20029", "token": "x" * 32, "cn": "A1",
+                "ctrlInfoUrl": "http://192.168.4.23:18910/ctrl"}
+        printer_type = scope["KobraLan"]
+        with (patch.dict(scope, {"api": {}, "lan_json": lambda *_args: dict(info)}),
+              patch.object(printer_type, "pair", side_effect=[{"user": 1}, {"user": 2}, {"user": 3}]) as pair,
+              patch.object(printer_type, "connect") as connect):
+            for _poll in range(3):
+                printer_type("192.168.4.23").__enter__()
+            self.assertEqual(pair.call_count, 1)
+            connect.side_effect = [OSError, None]
+            printer_type("192.168.4.23").__enter__()
+            self.assertEqual(connect.call_args.args, ({"user": 2},))
+            connect.side_effect = None
+            info["cn"] = "B2"
+            printer_type("192.168.4.23").__enter__()
+            self.assertEqual(connect.call_args.args, ({"user": 3},))
+
+    def test_pairing_uses_one_device_id_and_explains_a_refusal(self):
+        import json
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from urllib.parse import parse_qs, urlsplit
+
+        stored = {}
+        page = SimpleNamespace(get_config=lambda: json.dumps(stored), post_message=Mock(),
+                               save_config=lambda value: stored.update(json.loads(value)))
+        paths = []
+
+        def refuse(_host, path, _method):
+            paths.append(path)
+            return {"code": 19002}
+
+        with patch.dict(sys.modules, {"pyaes": Mock()}), patch.dict(scope, {"lan_json": refuse}):
+            for _restart in range(2):
+                with patch.dict(scope, {"api": self.job_api()}):
+                    scope["set_lan_mode"](page, True)
+                    with self.assertRaisesRegex(ValueError, "list of LAN devices is full"):
+                        scope["KobraLan"]("192.168.4.23").pair("x" * 32)
+        ids = {parse_qs(urlsplit(path).query)["did"][0] for path in paths}
+        self.assertEqual((len(paths), ids), (2, {stored["orc_lan_device_id"]}))
+
+    def test_stuck_request_does_not_block_later_ones(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        page, workers = SimpleNamespace(post_message=Mock()), []
+        thread = lambda target, **_kwargs: SimpleNamespace(start=lambda: workers.append(target))
+        clock = SimpleNamespace(monotonic=Mock(return_value=1000), strftime=lambda _format: "20:47:00")
+        printer = MagicMock()
+        printer.return_value.__exit__.return_value = False
+        printer.return_value.__enter__.side_effect = ValueError("late")
+        request = {"type": "schnitt_device_info", "host": "192.168.4.23"}
+        with patch.dict(scope, {"api": {"threading": SimpleNamespace(Thread=thread, get_ident=lambda: 1)}, "time": clock, "KobraLan": printer}):
+            scope["dispatch_lan"](page, request)
+            clock.monotonic.return_value = 1030
+            scope["dispatch_lan"](page, request)
+            self.assertEqual((len(workers), page.post_message.call_args.args[0]["status"]), (1, "busy"))
+            clock.monotonic.return_value = 1121
+            scope["dispatch_lan"](page, request)
+            self.assertEqual(len(workers), 2)
+            # The stuck request returns after all, while the later one is still running.
+            page.post_message.reset_mock()
+            workers[0]()
+            page.post_message.assert_not_called()
+            self.assertTrue(scope["lan_busy"](page))
+            workers[1]()
+            self.assertFalse(scope["lan_busy"](page))
+
+    def test_failed_update_says_why(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        page = SimpleNamespace(post_message=Mock())
+        run = lambda target, **_kwargs: SimpleNamespace(start=target)
+        printer = MagicMock()
+        printer.return_value.__exit__.return_value = False
+        printer.return_value.__enter__.side_effect = ValueError("The printer refused LAN pairing (code 7).")
+        with patch.dict(scope, {"api": {"threading": SimpleNamespace(Thread=run, get_ident=lambda: 1)}, "KobraLan": printer}), \
+                redirect_stderr(StringIO()) as log:
+            for _poll in range(2):
+                scope["dispatch_lan"](page, {"type": "schnitt_device_info", "host": "192.168.4.23"})
+        self.assertEqual(log.getvalue().count("refused LAN pairing"), 1)
+        reply = page.post_message.call_args.args[0]
+        self.assertEqual((reply["status"], reply["detail"]), ("failed", "The printer refused LAN pairing (code 7)."))
+        self.assertFalse(scope["lan_busy"](page))
 
     def test_startup_keeps_cloud_mode_when_last_selected(self):
         from types import SimpleNamespace
@@ -241,6 +336,188 @@ class TestKobraLan(TestCase):
         with self.assertRaises(ValueError):
             printer.job_action("stop")
         printer.command.assert_not_called()
+
+    def lan_printer(self, info):
+        """A printer that applies commands the way the reports describe them."""
+        printer = scope["KobraLan"]("192.168.4.23")
+        printer.discovery = {}
+        printer.reports = {"info": info}
+
+        def command(_kind, _action, data, timeout=5):
+            info["print_speed_mode"] = data["settings"]["print_speed_mode"]
+            return True
+
+        printer.command = Mock(side_effect=command)
+        return printer
+
+    def test_print_speed_changes_only_during_a_print(self):
+        from unittest.mock import patch
+
+        with patch.dict(scope, {"api": self.job_api()}):
+            printer = self.lan_printer({"state": "busy", "print_speed_mode": 2, "project": {"taskid": -1}})
+            self.assertEqual(scope["lan_status"](printer.snapshot())["print"]["speed_mode"], 2)
+            self.assertTrue(printer.set_speed(3))
+            printer.command.assert_called_once_with(
+                "print", "update", {"taskid": "-1", "settings": {"print_speed_mode": 3}})
+            for project, report, expected in (({"task_id": 0}, {"taskid": "-1734"}, {"taskid": "-1734"}),
+                                              ({"task_id": 0}, {}, {})):
+                with self.subTest(project=project, report=report):
+                    other = self.lan_printer({"state": "busy", "print_speed_mode": 2, "project": project})
+                    other.reports["print"] = report
+                    self.assertTrue(other.set_speed(3))
+                    other.command.assert_called_once_with(
+                        "print", "update", {**expected, "settings": {"print_speed_mode": 3}})
+            for mode in (0, 4, True, "2"):
+                with self.subTest(mode=mode), self.assertRaises(ValueError):
+                    printer.set_speed(mode)
+            printer.reports["info"] = {"state": "free", "project": None}
+            with self.assertRaises(ValueError):
+                printer.set_speed(1)
+            self.assertEqual(printer.command.call_count, 1)
+
+    def test_opening_device_reads_fans_nozzle_and_speed(self):
+        from unittest.mock import patch
+
+        printer = scope["KobraLan"]("192.168.4.23")
+        printer.discovery = {}
+        replies = {
+            "info": {"state": "free", "print_speed_mode": 3, "project": None},
+            "fan": {"fan_speed_pct": 0, "aux_fan_speed_pct": 20, "box_fan_level": 100},
+            "tempature": {"curr_chamber_temp": 28, "target_hotbed_temp": 60, "target_chamber_temp": 0},
+        }
+        late = [{"type": "properties", "action": "read", "data": {
+            "hardware_settings": {"value": [{"diameter": "0.6", "material": 2}]}}}]
+        collect = printer.collect
+
+        def answer(kind, _action, _data):
+            if kind != "properties":
+                printer.enqueue({"type": kind, "code": 200, "data": replies.get(kind, {})})
+
+        def collect_late(timeout, complete):
+            # The nozzle settings arrive after every other report.
+            if "info" in printer.reports and late:
+                printer.enqueue(late.pop())
+            return collect(timeout, complete)
+
+        printer.publish = Mock(side_effect=answer)
+        printer.collect = collect_late
+        def find(payloads, keys):
+            return next((payload[key] for payload in payloads if payload for key in keys if key in payload), None)
+
+        with patch.dict(scope, {"api": self.job_api(_find=find)}):
+            printer.refresh()
+            snapshot = printer.snapshot()
+        self.assertEqual(snapshot["nozzle"], {"diameter": 0.6, "material": 2})
+        self.assertEqual(snapshot["speed_mode"], 3)
+        self.assertEqual(snapshot["readings"], {**replies["fan"], **replies["tempature"]})
+
+    def test_running_print_keeps_details_that_a_poll_misses(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        page = SimpleNamespace(get_config=lambda: "{}", save_config=Mock())
+        clock = SimpleNamespace(time=Mock())
+
+        def poll(at, name="part.gcode", activity="Printing", **metrics):
+            clock.time.return_value = at
+            job = {"id": -1, "name": name, "active": True, "activity": activity, "metrics": metrics}
+            scope["track_last_print"](page, "192.168.4.23", job)
+            shown = scope["lan_status"]({"job": job})["print"]
+            return tuple(shown.get(key) for key in ("elapsed", "filament_mm", "layer", "total_layers"))
+
+        with patch.dict(scope, {"api": self.job_api(), "time": clock}):
+            self.assertEqual(poll(1000, elapsed=4, filament_mm=500, layer=7, total_layers=90), (4, 500, 7, 90))
+            self.assertEqual(poll(1003), (4, 500, 7, 90))
+            self.assertEqual(poll(1006, layer=8), (4, 500, 8, 90))
+            self.assertEqual(poll(1100)[:2], (None, None))
+            self.assertEqual(poll(1103, elapsed=6), (6, None, None, None))
+            self.assertEqual(poll(1106, activity="Heating"), (None, None, None, None))
+            self.assertEqual(poll(1109, name="next.gcode"), (None, None, None, None))
+
+    def test_color_change_report_does_not_empty_the_other_slots(self):
+        printer = scope["KobraLan"]("192.168.4.23")
+        slots = [{"index": index, "type": "PETG", "color": [index, 0, 0]} for index in range(4)]
+        printer.enqueue({"type": "multiColorBox", "action": "getInfo", "code": 200, "data": {
+            "multi_color_box": [{"id": 0, "loaded_slot": 2, "slots": slots}]}})
+        printer.enqueue({"type": "multiColorBox", "action": "feedFilament", "code": 200, "data": {
+            "multi_color_box": [{"id": 0, "slots": slots[2:3]}]}})
+        printer.collect(0.05, lambda _report: False)
+        self.assertEqual(len(printer.reports["multiColorBox"]["multi_color_box"][0]["slots"]), 4)
+
+    def test_filament_adds_up_when_the_printer_restarts_its_counter(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        page = SimpleNamespace(get_config=lambda: "{}", save_config=Mock())
+        clock = SimpleNamespace(time=Mock(), strftime=lambda _format: "21:00:00")
+        shown = []
+        with patch.dict(scope, {"api": self.job_api(), "time": clock}), redirect_stderr(StringIO()) as log:
+            # A retraction, a restart at a color change, a poll without the counter, then the restored total.
+            for poll, reported in enumerate((900, 1000, 995, 40, None, 80, 1090, 1120, 10)):
+                clock.time.return_value = 1000 + 3 * poll
+                metrics = {} if reported is None else {"filament_mm": reported}
+                job = {"id": -1, "name": "part.gcode", "active": True, "activity": "Printing", "metrics": metrics}
+                scope["track_last_print"](page, "192.168.4.23", job)
+                shown.append(scope["lan_status"]({"job": job})["print"]["filament_mm"])
+        self.assertEqual(shown, [900, 1000, 1000, 1040, 1040, 1080, 1090, 1120, 1130])
+        self.assertEqual(log.getvalue().count("filament counter went"), 3)
+
+    def test_session_reads_reports_without_a_network_thread(self):
+        import json
+        from socket import socketpair
+        from types import SimpleNamespace
+
+        ours, theirs = socketpair()
+        with ours, theirs:
+            printer = scope["KobraLan"]("192.168.4.23")
+            connection = SimpleNamespace(fileno=ours.fileno, pending=lambda: 0)
+            printer.client = SimpleNamespace(
+                socket=lambda: connection, want_write=lambda: False, loop_write=Mock(return_value=0),
+                loop_read=lambda: printer.receive(ours.recv(4096)) or 0, loop_misc=Mock(return_value=0))
+            theirs.sendall(json.dumps({"type": "info", "code": 200, "data": {"state": "free"}}).encode())
+            self.assertIsNotNone(printer.collect(2, lambda report: report["type"] == "info"))
+            self.assertTrue(printer.idle())
+            self.assertIsNone(printer.collect(0.05, lambda _report: True))
+            printer.client.loop_misc.return_value = 7
+            with self.assertRaises(OSError):
+                printer.collect(0.05, lambda _report: True)
+            connection = None
+            with self.assertRaises(OSError):
+                printer.collect(0.05, lambda _report: True)
+
+    def test_last_print_stays_until_the_next_one_starts(self):
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        stored = {}
+        page = SimpleNamespace(get_config=lambda: json.dumps(stored), post_message=Mock(),
+                               save_config=lambda value: stored.update(json.loads(value)))
+        clock = SimpleNamespace(time=Mock(return_value=1000))
+
+        def poll(at, active, **metrics):
+            clock.time.return_value = at
+            job = {"id": -1, "name": "part.gcode", "active": active, "metrics": metrics}
+            scope["track_last_print"](page, "192.168.4.23", job)
+            shown = scope["lan_status"]({"job": job})["print"]
+            return shown.get("elapsed"), shown.get("filament_mm"), shown.get("last_print_partial")
+
+        with patch.dict(scope, {"api": self.job_api(), "time": clock}):
+            poll(1000, True, elapsed=40, filament_mm=5000)
+            poll(1003, True, elapsed=41, filament_mm=5100)
+            poll(1006, True)
+            self.assertEqual(poll(1009, False), (41, 5100, False))
+            self.assertEqual(poll(9000, False), (41, 5100, False))
+            # An unreachable printer and a restart keep the values too.
+            self.assertEqual(scope["lan_status"]()["print"]["elapsed"], 41)
+            scope["api"].pop("_orc_lan_last_print")
+            scope["set_lan_mode"](page, True)
+            self.assertEqual(scope["api"]["_orc_lan_status"]["print"]["filament_mm"], 5100)
+            # A new print starts from nothing, even with the same name and task ID.
+            self.assertEqual(poll(9100, True), (None, None, None))
+            self.assertEqual(poll(9103, False), (None, None, False))
+            poll(9200, True, elapsed=2, filament_mm=100)
+            self.assertEqual(poll(9900, False), (2, 100, True))
 
     def run_filament_sync(self, api, message, **page_fields):
         from types import SimpleNamespace
@@ -275,7 +552,9 @@ class TestKobraLan(TestCase):
 
             def publish(self, kind, action, data):
                 assert (self.host, kind, action) == ("192.168.4.23", "multiColorBox", "getInfo")
-                self.enqueue({"type": "multiColorBox", "code": 200, "data": {"loaded_slot": 1}})
+                # A color change names only the slot in use.
+                self.enqueue({"type": "multiColorBox", "action": "feedFilament", "code": 200, "data": {
+                    "multi_color_box": [{"id": 0, "slots": [{"index": 1, "type": "PLA", "color": [1, 1, 1]}]}]}})
                 self.enqueue(report)
 
         with patch.dict(scope, {"KobraLan": Printer}):

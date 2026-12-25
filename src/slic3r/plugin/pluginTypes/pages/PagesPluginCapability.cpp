@@ -40,6 +40,7 @@ bool dispatch_anycubic_device_message(const PluginCapabilityId& id, const pybind
         (*type == "schnitt_device_info" || *type == "schnitt_device_light"
          || *type == "schnitt_device_fan" || *type == "schnitt_device_temperature"
          || *type == "schnitt_device_motion" || *type == "schnitt_device_ace"
+         || *type == "schnitt_device_speed"
          || *type == "schnitt_filament_sync" || *type == "schnitt_anycubic_account");
     py::dict api = handler.attr("__func__").attr("__globals__");
     if (!device_message && api.contains("_orc_cloud_print_mapping"))
