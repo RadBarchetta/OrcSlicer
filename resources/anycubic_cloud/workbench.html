@@ -720,6 +720,8 @@
     speedDialog.save.disabled = speedButton.disabled || Boolean(pendingSpeed);
     speedButton.title = speedButton.disabled ? 'Available during a print.' : '';
     speedButton.setAttribute('aria-label', 'Change print speed, now ' + (speedNames[mode] || 'unknown'));
+    // Over LAN, the printer may not report its nozzle at all.
+    nozzleTile.hidden = lanActive && !nozzle;
     nozzleValue.textContent = nozzle ?
       [nozzle.diameter + ' mm', {1: 'brass', 2: 'steel'}[nozzle.material]].filter(Boolean).join(' ') : '—';
   }

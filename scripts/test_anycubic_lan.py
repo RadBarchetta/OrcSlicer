@@ -276,14 +276,13 @@ class TestKobraLan(TestCase):
                 printer.set_speed(1)
             self.assertEqual(printer.command.call_count, 1)
 
-    def test_opening_device_during_a_print_reads_fans_nozzle_and_speed(self):
+    def test_opening_device_reads_fans_nozzle_and_speed(self):
         from unittest.mock import patch
 
         printer = scope["KobraLan"]("192.168.4.23")
         printer.discovery = {}
         replies = {
-            "info": {"state": "busy", "print_speed_mode": 3, "project": {
-                "taskid": "-1", "progress": 5, "total_layers": 9, "remain_time": 8}},
+            "info": {"state": "free", "print_speed_mode": 3, "project": None},
             "fan": {"fan_speed_pct": 0, "aux_fan_speed_pct": 20, "box_fan_level": 100},
             "tempature": {"curr_chamber_temp": 28, "target_hotbed_temp": 60, "target_chamber_temp": 0},
         }

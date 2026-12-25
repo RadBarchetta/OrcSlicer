@@ -1631,13 +1631,15 @@ class KobraLan:
                  "multiColorBox": "getInfo", "axis": "query", "extfilbox": "query"}
         for kind, action in types.items():
             self.publish(kind, action, {})
-        self.publish("properties", "read", ["hardware_settings"])
+        # The same list as Anycubic Slicer Next. Some firmware does not answer it over LAN.
+        self.publish("properties", "read", ["assistant_settings", "hardware_settings", "hotbed_settings",
+                                            "option_settings", "head_channel_count", "camera"])
         self.collect(2.5, lambda _report: types.keys() <= self.reports.keys())
         if "info" not in self.reports:
             raise OSError("The printer did not report its LAN status.")
-        if "properties" not in self.reports:
-            # The nozzle settings can arrive last. Firmware without them never answers, so this wait is short.
-            self.collect(0.5, lambda _report: "properties" in self.reports)
+        if "hardware_settings" not in self.reports.get("properties", {}) and self.idle():
+            # Without an answer, every refresh waits, so this is short and skipped while a print is polled.
+            self.collect(0.5, lambda _report: "hardware_settings" in self.reports.get("properties", {}))
         needed = {"progress", "total_layers", "remaining"}
         job = self.reports["info"].get("project")
         if job and not needed <= print_metrics(self.reports.get("print"), job).keys():
