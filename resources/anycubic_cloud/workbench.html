@@ -91,6 +91,9 @@
   .schnitt-workbench button.ace-slot { color: inherit; background: transparent; border: 1px solid transparent; min-width: 0; }
   .schnitt-workbench button.ace-slot:hover { border-color: #008578; }
   .schnitt-workbench button.ace-slot img { height: 68px; width: 100%; object-fit: contain; }
+  .schnitt-workbench .ace-slot[aria-current] { position: relative; }
+  .schnitt-workbench .ace-slot[aria-current]::before { content: ''; position: absolute; top: -12px; left: calc(50% - 19px); width: 3px; height: 28px; border-radius: 2px; background: var(--filament, #008578); outline: 1px solid #0003; }
+  .schnitt-workbench .ace-slot[aria-current] .slot-number { background: #008578; }
   @media (max-width: 520px) {
     .schnitt-workbench .unified-control-body,
     .schnitt-workbench .material-dialog-body { grid-template-columns: 1fr; }
@@ -1246,6 +1249,12 @@
         image.src = spindle(color);
       }
       label.textContent = slot?.material || 'Empty';
+      const button = image.parentElement;
+      const loaded = !box.rack && box.loaded_slot === index;
+      if (loaded) button.setAttribute('aria-current', 'true');
+      else button.removeAttribute('aria-current');
+      button.style.setProperty('--filament', color || '#008578');
+      button.title = loaded ? 'Loaded in the printer' : '';
     }
     if (box.rack) return;
     const reported = box.drying?.status;

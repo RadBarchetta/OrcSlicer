@@ -434,6 +434,57 @@ class TestKobraLan(TestCase):
             self.assertEqual(poll(1106, activity="Heating"), (None, None, None, None))
             self.assertEqual(poll(1109, name="next.gcode"), (None, None, None, None))
 
+    def test_color_change_report_does_not_empty_the_other_slots(self):
+        printer = scope["KobraLan"]("192.168.4.23")
+        slots = [{"index": index, "type": "PETG", "color": [index, 0, 0]} for index in range(4)]
+        printer.enqueue({"type": "multiColorBox", "action": "getInfo", "code": 200, "data": {
+            "multi_color_box": [{"id": 0, "loaded_slot": 2, "slots": slots}]}})
+        printer.enqueue({"type": "multiColorBox", "action": "feedFilament", "code": 200, "data": {
+            "multi_color_box": [{"id": 0, "slots": slots[2:3]}]}})
+        printer.collect(0.05, lambda _report: False)
+        self.assertEqual(len(printer.reports["multiColorBox"]["multi_color_box"][0]["slots"]), 4)
+
+    def test_filament_adds_up_when_the_printer_restarts_its_counter(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        page = SimpleNamespace(get_config=lambda: "{}", save_config=Mock())
+        clock = SimpleNamespace(time=Mock(), strftime=lambda _format: "21:00:00")
+        shown = []
+        with patch.dict(scope, {"api": self.job_api(), "time": clock}), redirect_stderr(StringIO()) as log:
+            # A retraction, a restart at a color change, a poll without the counter, then the restored total.
+            for poll, reported in enumerate((900, 1000, 995, 40, None, 80, 1090, 1120, 10)):
+                clock.time.return_value = 1000 + 3 * poll
+                metrics = {} if reported is None else {"filament_mm": reported}
+                job = {"id": -1, "name": "part.gcode", "active": True, "activity": "Printing", "metrics": metrics}
+                scope["track_last_print"](page, "192.168.4.23", job)
+                shown.append(scope["lan_status"]({"job": job})["print"]["filament_mm"])
+        self.assertEqual(shown, [900, 1000, 1000, 1040, 1040, 1080, 1090, 1120, 1130])
+        self.assertEqual(log.getvalue().count("filament counter went"), 3)
+
+    def test_session_reads_reports_without_a_network_thread(self):
+        import json
+        from socket import socketpair
+        from types import SimpleNamespace
+
+        ours, theirs = socketpair()
+        with ours, theirs:
+            printer = scope["KobraLan"]("192.168.4.23")
+            connection = SimpleNamespace(fileno=ours.fileno, pending=lambda: 0)
+            printer.client = SimpleNamespace(
+                socket=lambda: connection, want_write=lambda: False, loop_write=Mock(return_value=0),
+                loop_read=lambda: printer.receive(ours.recv(4096)) or 0, loop_misc=Mock(return_value=0))
+            theirs.sendall(json.dumps({"type": "info", "code": 200, "data": {"state": "free"}}).encode())
+            self.assertIsNotNone(printer.collect(2, lambda report: report["type"] == "info"))
+            self.assertTrue(printer.idle())
+            self.assertIsNone(printer.collect(0.05, lambda _report: True))
+            printer.client.loop_misc.return_value = 7
+            with self.assertRaises(OSError):
+                printer.collect(0.05, lambda _report: True)
+            connection = None
+            with self.assertRaises(OSError):
+                printer.collect(0.05, lambda _report: True)
+
     def test_last_print_stays_until_the_next_one_starts(self):
         import json
         from types import SimpleNamespace
@@ -501,7 +552,9 @@ class TestKobraLan(TestCase):
 
             def publish(self, kind, action, data):
                 assert (self.host, kind, action) == ("192.168.4.23", "multiColorBox", "getInfo")
-                self.enqueue({"type": "multiColorBox", "code": 200, "data": {"loaded_slot": 1}})
+                # A color change names only the slot in use.
+                self.enqueue({"type": "multiColorBox", "action": "feedFilament", "code": 200, "data": {
+                    "multi_color_box": [{"id": 0, "slots": [{"index": 1, "type": "PLA", "color": [1, 1, 1]}]}]}})
                 self.enqueue(report)
 
         with patch.dict(scope, {"KobraLan": Printer}):

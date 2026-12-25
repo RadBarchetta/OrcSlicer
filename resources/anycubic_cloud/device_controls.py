@@ -1201,8 +1201,8 @@ def lan_filament_slots(host):
     with KobraLan(host) as printer:
         printer.publish("multiColorBox", "getInfo", {})
         reply = printer.collect(5, lambda report: report.get("type") == "multiColorBox" and
-                                report.get("code") == 200 and isinstance(report.get("data"), dict) and
-                                "multi_color_box" in report["data"])
+                                report.get("action") == "getInfo" and report.get("code") == 200 and
+                                isinstance(report.get("data"), dict) and "multi_color_box" in report["data"])
         if reply is None:
             return "failed", {}
         return "ok", {"name": printer.discovery.get("modelName"),
@@ -1501,13 +1501,19 @@ LAN_PAIRING_LIMIT = 19002
 
 
 class KobraLan:
+    """A short LAN session with the printer, used by one thread.
+
+    It drives paho's socket itself. paho's loop_start() and loop() open a loopback socket pair first, and on
+    Windows that sometimes waits forever, which stopped all updates.
+    """
+
     def __init__(self, host):
         import queue
 
         self.host = host
         self.inbox = queue.Queue(maxsize=256)
         self.client = None
-        self.started = False
+        self.credentials = None
         self.reports = {}
 
     def pair(self, token):
@@ -1563,8 +1569,7 @@ class KobraLan:
             except Exception:
                 # The printer may have dropped these credentials, for example when it restarted.
                 api["_orc_lan_pairing"] = None
-                self.client, self.started = None, False
-                self.inbox.queue.clear()
+                self.client = None
         credentials = self.pair(token)
         self.connect(credentials)
         api["_orc_lan_pairing"] = (key, credentials)
@@ -1598,12 +1603,11 @@ class KobraLan:
             peer.subscribe(report_topic, qos=1) if not reason.is_failure else self.enqueue(None))
         client.on_subscribe = lambda *_args: self.enqueue(True)
         client.on_message = lambda _peer, _user, msg: self.receive(msg.payload)
-        self.client = client
+        self.client, self.credentials = client, credentials
+        self.inbox.queue.clear()
         try:
             client.connect(self.host, 9883, keepalive=30)
-            client.loop_start()
-            self.started = True
-            if self.inbox.get(timeout=4) is not True:
+            if self.next_report(4) is not True:
                 raise OSError("The printer refused its LAN session.")
         except Exception:
             self.__exit__(None, None, None)
@@ -1613,8 +1617,43 @@ class KobraLan:
     def __exit__(self, *_args):
         if self.client is not None:
             self.client.disconnect()
-            if self.started:
-                self.client.loop_stop()
+            connection = self.client.socket()
+            if connection is not None:
+                connection.close()
+
+    def pump(self, timeout):
+        """Handle the network traffic that arrives within the timeout, or right away when there is some."""
+        from select import select
+
+        connection = self.client.socket()
+        if connection is None:
+            raise OSError("The LAN connection dropped.")
+        # Decrypted data can wait inside the TLS layer, where select() does not see it.
+        waiting = connection.pending() > 0
+        readable, writable, _ = select([connection], [connection] if self.client.want_write() else [], [],
+                                       0 if waiting else timeout)
+        result = self.client.loop_read() if readable or waiting else 0
+        if not result and writable:
+            result = self.client.loop_write()
+        if result or self.client.loop_misc():
+            raise OSError("The LAN connection dropped.")
+
+    def keep_alive(self):
+        """Keep the session open during a long transfer on another connection."""
+        try:
+            self.pump(0)
+        except OSError:
+            self.connect(self.credentials)
+
+    def next_report(self, timeout):
+        """Return the next report, or None when none arrives in time."""
+        deadline = time.monotonic() + timeout
+        while self.inbox.empty():
+            remaining = deadline - time.monotonic()
+            if self.client is None or remaining <= 0:
+                return None
+            self.pump(min(remaining, 1))
+        return self.inbox.get_nowait()
 
     def enqueue(self, value):
         from queue import Full
@@ -1647,13 +1686,10 @@ class KobraLan:
         return message_id
 
     def collect(self, timeout, complete):
-        from queue import Empty
-
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            try:
-                report = self.inbox.get(timeout=max(0, deadline - time.monotonic()))
-            except Empty:
+            report = self.next_report(deadline - time.monotonic())
+            if report is None:
                 break
             if not isinstance(report, dict):
                 continue
@@ -1662,7 +1698,8 @@ class KobraLan:
                 if report["type"] in ("print", "properties"):
                     # Progress and settings arrive in separate print reports, and properties one at a time.
                     self.reports.setdefault(report["type"], {}).update(report["data"])
-                else:
+                elif report["type"] != "multiColorBox" or report.get("action") == "getInfo":
+                    # The other ACE reports, such as those of a color change, name only the slot in use.
                     self.reports[report["type"]] = report["data"]
             if complete(report):
                 return report
@@ -1759,6 +1796,7 @@ class KobraLan:
                     raise OSError("The local file changed during upload.")
                 connection.send(block)
                 remaining -= len(block)
+                self.keep_alive()
             connection.send(tail)
             response = connection.getresponse()
             result = json.loads(response.read(65537))
@@ -1869,8 +1907,21 @@ class KobraLan:
 
 LAST_PRINT_SAVE_INTERVAL = 60
 LAST_PRINT_MAX_GAP = 90
+MAX_FILAMENT_SPEED = 100  # mm/s, far above what the printer can melt
 # Details that some polls of a running print miss, because the printer sends them in its own time.
 KEPT_METRICS = ("elapsed", "filament_mm", "layer", "total_layers")
+
+
+def total_filament(last, reported, now):
+    """Add up a job's filament. The printer can restart its counter at a color change and later restore it."""
+    base, previous = last.get("filament_base", 0), last.get("filament_reported", 0)
+    if reported < previous / 2:
+        base += previous
+    elif base and reported >= base and reported - previous > MAX_FILAMENT_SPEED * (now - last["seen"] + 1):
+        base = 0
+    else:
+        reported = max(reported, previous)
+    return {"filament_base": base, "filament_reported": reported, "filament_mm": base + reported}
 
 
 def track_last_print(page, host, job):
@@ -1880,10 +1931,17 @@ def track_last_print(page, host, job):
         last = {}
     now = time.time()
     if job["active"]:
-        used = {key: job["metrics"][key] for key in ("elapsed", "filament_mm") if key in job["metrics"]}
-        kept = {key: (job["metrics"][key], now) for key in KEPT_METRICS if key in job["metrics"]}
+        metrics = job["metrics"]
+        used = {"elapsed": metrics["elapsed"]} if "elapsed" in metrics else {}
         same = (last and not last.get("ended") and (last.get("id"), last.get("name")) == (job["id"], job["name"])
                 and used.get("elapsed", inf) >= last.get("elapsed", 0))
+        if "filament_mm" in metrics:
+            used.update(total_filament(last if same else {}, metrics["filament_mm"], now))
+            if same and used["filament_base"] != last.get("filament_base", 0):
+                log_lan(page, f"the filament counter went from {last.get('filament_reported')} mm to "
+                              f"{metrics['filament_mm']} mm after {metrics.get('elapsed')} min.")
+            metrics["filament_mm"] = used["filament_mm"]
+        kept = {key: (metrics[key], now) for key in KEPT_METRICS if key in metrics}
         save = not same or now - last.get("saved", 0) >= LAST_PRINT_SAVE_INTERVAL
         last = {**(last if same else {"host": host, "id": job["id"], "name": job["name"]}), **used, "seen": now}
     elif last and not last.get("ended"):
@@ -2164,6 +2222,7 @@ def stream_lan_camera(host, active, output):
                 for packet, data in flv_avc_packets(response):
                     if not active():
                         break
+                    printer.keep_alive()
                     if packet["kind"] == "config":
                         output(kind="config", codec=packet["codec"],
                                data=b64encode(camera_mp4_init(data)).decode("ascii"))
