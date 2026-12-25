@@ -1941,6 +1941,27 @@ def lan_busy(page):
     return bool(started) and time.monotonic() - started[0] < LAN_REQUEST_LIMIT
 
 
+def log_lan(page, text):
+    """Write a LAN problem to the Python log, once until it changes."""
+    if text and getattr(page, "_schnitt_lan_logged", None) != text:
+        import sys
+
+        print(time.strftime("%H:%M:%S"), "Kobra LAN:", text, file=sys.stderr)
+    page._schnitt_lan_logged = text
+
+
+def stuck_lan_request(page):
+    """Describe where a request that never returned is waiting."""
+    import sys
+    import traceback
+
+    stuck = getattr(page, "_schnitt_lan_busy", None)
+    if not stuck or len(stuck) < 2:
+        return None
+    frame = sys._current_frames().get(stuck[1])
+    return "a request did not return.\n" + "".join(traceback.format_stack(frame)) if frame else "a request was lost."
+
+
 def dispatch_lan(page, message):
     host = message.get("host")
     action = message["type"]
@@ -1956,8 +1977,12 @@ def dispatch_lan(page, message):
     if lan_busy(page):
         result("busy")
         return
+    stuck = stuck_lan_request(page)
+    if stuck:
+        log_lan(page, stuck)
 
     def work():
+        claim.append(api["threading"].get_ident())
         try:
             address = lan_address(host)
             with KobraLan(address) as printer:
@@ -2012,6 +2037,10 @@ def dispatch_lan(page, message):
         if page._schnitt_lan_busy is not claim:
             return
         page._schnitt_lan_busy = None
+        if status == "ok":
+            log_lan(page, None)
+        else:
+            log_lan(page, f"{action} {status}. {fields.get('detail', '')}")
         if status == "unavailable" and api.get("_orc_lan_mode") is mode:
             api["_orc_lan_target"] = None
             page.post_message({"type": "schnitt_print_target", "lan": True})

@@ -1,4 +1,5 @@
-from io import BytesIO
+from contextlib import redirect_stderr
+from io import BytesIO, StringIO
 from pathlib import Path
 from unittest import TestCase, main
 from unittest.mock import Mock
@@ -279,12 +280,12 @@ class TestKobraLan(TestCase):
 
         page, workers = SimpleNamespace(post_message=Mock()), []
         thread = lambda target, **_kwargs: SimpleNamespace(start=lambda: workers.append(target))
-        clock = SimpleNamespace(monotonic=Mock(return_value=1000))
+        clock = SimpleNamespace(monotonic=Mock(return_value=1000), strftime=lambda _format: "20:47:00")
         printer = MagicMock()
         printer.return_value.__exit__.return_value = False
         printer.return_value.__enter__.side_effect = ValueError("late")
         request = {"type": "schnitt_device_info", "host": "192.168.4.23"}
-        with patch.dict(scope, {"api": {"threading": SimpleNamespace(Thread=thread)}, "time": clock, "KobraLan": printer}):
+        with patch.dict(scope, {"api": {"threading": SimpleNamespace(Thread=thread, get_ident=lambda: 1)}, "time": clock, "KobraLan": printer}):
             scope["dispatch_lan"](page, request)
             clock.monotonic.return_value = 1030
             scope["dispatch_lan"](page, request)
@@ -309,8 +310,11 @@ class TestKobraLan(TestCase):
         printer = MagicMock()
         printer.return_value.__exit__.return_value = False
         printer.return_value.__enter__.side_effect = ValueError("The printer refused LAN pairing (code 7).")
-        with patch.dict(scope, {"api": {"threading": SimpleNamespace(Thread=run)}, "KobraLan": printer}):
-            scope["dispatch_lan"](page, {"type": "schnitt_device_info", "host": "192.168.4.23"})
+        with patch.dict(scope, {"api": {"threading": SimpleNamespace(Thread=run, get_ident=lambda: 1)}, "KobraLan": printer}), \
+                redirect_stderr(StringIO()) as log:
+            for _poll in range(2):
+                scope["dispatch_lan"](page, {"type": "schnitt_device_info", "host": "192.168.4.23"})
+        self.assertEqual(log.getvalue().count("refused LAN pairing"), 1)
         reply = page.post_message.call_args.args[0]
         self.assertEqual((reply["status"], reply["detail"]), ("failed", "The printer refused LAN pairing (code 7)."))
         self.assertFalse(scope["lan_busy"](page))
