@@ -13,7 +13,7 @@ PRODUCTVERSION @ORC_SLICER_WINDOWS_VERSION@
    VALUE "ProductVersion", "@ORC_SLICER_VERSION@"
    VALUE "InternalName", "@SLIC3R_APP_NAME@"
    VALUE "LegalCopyright", ""
-   VALUE "OriginalFilename", "orca-slicer.exe"
+   VALUE "OriginalFilename", "orc-slicer.exe"
   }
  }
  BLOCK "VarFileInfo"

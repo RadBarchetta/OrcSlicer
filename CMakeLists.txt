@@ -1371,15 +1371,24 @@ set (CPACK_PACKAGE_ICON "${CMAKE_SOURCE_DIR}/resources/images\\\\OrcaSlicer.ico"
 set (CPACK_NSIS_MUI_ICON "${CPACK_PACKAGE_ICON}")
 set (CPACK_NSIS_MUI_UNIICON "${CPACK_PACKAGE_ICON}")
 # Relative to the install dir: CPack's NSIS template prefixes $INSTDIR itself.
-set (CPACK_NSIS_INSTALLED_ICON_NAME "orca-slicer.exe")
+set (CPACK_NSIS_INSTALLED_ICON_NAME "orc-slicer.exe")
 set (CPACK_PACKAGE_CHECKSUM SHA256)
 set (CPACK_PACKAGE_INSTALL_REGISTRY_KEY "Orc Slicer")
 set (CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
 set (CPACK_NSIS_EXECUTABLES_DIRECTORY ".")
 # set (CPACK_NSIS_MODIFY_PATH "ON")
-set(CPACK_PACKAGE_EXECUTABLES "orca-slicer;${SLIC3R_APP_NAME}")
-set(CPACK_CREATE_DESKTOP_LINKS "orca-slicer")
+set(CPACK_PACKAGE_EXECUTABLES "orc-slicer;${SLIC3R_APP_NAME}")
+set(CPACK_CREATE_DESKTOP_LINKS "orc-slicer")
 set (CPACK_RESOURCE_FILE_LICENSE ${CMAKE_SOURCE_DIR}/LICENSE.txt) # must also include in install command
+
+# Ask in the installer which file types Orc Slicer should open. CPack's NSIS template puts
+# CPACK_NSIS_PAGE_COMPONENTS among the installer pages, and CPack leaves it empty without components.
+# !include needs a native path, with its backslashes doubled for CPackConfig.cmake.
+file(TO_NATIVE_PATH "${CMAKE_SOURCE_DIR}/scripts/nsis_file_associations.nsh" _orc_assoc_nsh)
+string(REPLACE "\\" "\\\\" _orc_assoc_nsh "${_orc_assoc_nsh}")
+set(CPACK_NSIS_PAGE_COMPONENTS "!include \\\"${_orc_assoc_nsh}\\\"")
+set(CPACK_NSIS_EXTRA_INSTALL_COMMANDS "!insertmacro OrcAssocInstall")
+set(CPACK_NSIS_EXTRA_UNINSTALL_COMMANDS "!insertmacro OrcAssocUninstall")
 
 # CI release builds Authenticode-sign the installer as makensis builds it: the payload before it is
 # compressed, the uninstaller the installer writes, and the installer itself. Only a configure run

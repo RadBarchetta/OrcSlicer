@@ -41,7 +41,7 @@ $build = "$work\build"
 New-Item -ItemType Directory -Force -Path "$build\bin", "$build\src\Release" | Out-Null
 Copy-Item "$env:SystemRoot\System32\where.exe" "$build\bin\llvm-pdbutil.exe"
 Set-Content -Path "$build\CMakeCache.txt" -Encoding ascii -Value "CMAKE_CXX_COMPILER:FILEPATH=$build\bin\clang-cl.exe"
-Set-Content -Path "$build\src\Release\orca-slicer.pdb" -Value ''
+Set-Content -Path "$build\src\Release\orc-slicer.pdb" -Value ''
 $bare = "$work\bare"
 New-Item -ItemType Directory -Force -Path $bare | Out-Null
 Set-Content -Path "$bare\CMakeCache.txt" -Encoding ascii -Value 'CMAKE_CXX_COMPILER:STRING=no-such-clang-cl.exe'
