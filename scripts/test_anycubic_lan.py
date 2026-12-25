@@ -246,17 +246,14 @@ class TestKobraLan(TestCase):
             printer.job_action("stop")
         printer.command.assert_not_called()
 
-    def lan_printer(self, info, properties=None):
+    def lan_printer(self, info):
         """A printer that applies commands the way the reports describe them."""
         printer = scope["KobraLan"]("192.168.4.23")
         printer.discovery = {}
-        printer.reports = {"info": info, "properties": properties or {}}
+        printer.reports = {"info": info}
 
-        def command(kind, _action, data, timeout=5):
-            if kind == "print":
-                info["print_speed_mode"] = data["settings"]["print_speed_mode"]
-            else:
-                printer.reports["properties"] = {"hardware_settings": [data["hardware_settings"]]}
+        def command(_kind, _action, data, timeout=5):
+            info["print_speed_mode"] = data["settings"]["print_speed_mode"]
             return True
 
         printer.command = Mock(side_effect=command)
@@ -277,25 +274,6 @@ class TestKobraLan(TestCase):
             printer.reports["info"] = {"state": "free", "project": None}
             with self.assertRaises(ValueError):
                 printer.set_speed(1)
-            self.assertEqual(printer.command.call_count, 1)
-
-    def test_nozzle_changes_only_while_idle(self):
-        from unittest.mock import patch
-
-        with patch.dict(scope, {"api": self.job_api()}):
-            printer = self.lan_printer({"state": "free"}, {
-                "hardware_settings": {"value": [{"diameter": "0.4", "material": 1}]},
-                "head_channel_count": {"value": 1}})
-            self.assertEqual(printer.snapshot()["nozzle"], {"diameter": 0.4, "material": 1})
-            self.assertTrue(printer.set_nozzle({"diameter": 0.6, "material": 2}))
-            printer.command.assert_called_once_with("properties", "write", {
-                "hardware_settings": {"diameter": "0.6", "material": 2}, "head_channel_count": 1})
-            for diameter, material in ((0.25, 2), (0.5, 1), ("0.4", 1), (0.4, True), (0.4, 3)):
-                with self.subTest(diameter=diameter, material=material), self.assertRaises(ValueError):
-                    printer.set_nozzle({"diameter": diameter, "material": material})
-            printer.reports["info"] = {"state": "busy", "project": {"taskid": "-1"}}
-            with self.assertRaises(ValueError):
-                printer.set_nozzle({"diameter": 0.4, "material": 1})
             self.assertEqual(printer.command.call_count, 1)
 
     def test_opening_device_during_a_print_reads_fans_nozzle_and_speed(self):

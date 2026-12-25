@@ -157,10 +157,6 @@ def print_speed_mode(*reports):
     return None
 
 
-# Diameters sold for the Kobra S1 Max by material: 1 is brass and 2 is hardened steel.
-KOBRA_NOZZLES = {1: (0.25, 0.4, 0.6, 0.8), 2: (0.4, 0.6, 0.8)}
-
-
 def reported_property(properties, name):
     value = properties.get(name) if isinstance(properties, dict) else None
     return value["value"] if isinstance(value, dict) and "value" in value else value
@@ -177,24 +173,6 @@ def reported_nozzle(properties):
     if diameter is None or not isfinite(diameter) or diameter <= 0:
         return None
     return {"diameter": diameter, "material": material}
-
-
-def nozzle_matches(reported, requested):
-    """Firmware can leave out the material."""
-    return (reported is not None and reported["diameter"] == requested["diameter"] and
-            reported["material"] in (None, requested["material"]))
-
-
-def requested_nozzle(message):
-    diameter, material = message.get("diameter"), message.get("material")
-    if type(material) is not int or type(diameter) not in (int, float) or diameter not in KOBRA_NOZZLES.get(material, ()):
-        return None
-    return {"diameter": diameter, "material": material}
-
-
-def nozzle_payload(nozzle, properties):
-    return {"hardware_settings": {"diameter": str(nozzle["diameter"]), "material": nozzle["material"]},
-            "head_channel_count": api["_as_int"](reported_property(properties, "head_channel_count")) or 0}
 
 
 def sliced_minutes(filename):
@@ -729,25 +707,6 @@ def cloud_nozzle(printer, token):
     if cached and cached[0] == printer["id"] and time.monotonic() - cached[1] < NOZZLE_READ_INTERVAL:
         return reported_nozzle(cached[2])
     return reported_nozzle(read_cloud_properties(printer, token))
-
-
-def set_cloud_nozzle(state, printer, token, nozzle):
-    detail = read_details(int(printer["id"]), token)
-    if detail is None or not motion_idle(detail, printer):
-        return "nozzle_not_idle"
-    properties = read_cloud_properties(printer, token)
-    status = send_reported_setting(state, printer, token, "properties", 1253, nozzle_payload(nozzle, properties),
-                                   lambda data: nozzle_matches(reported_nozzle(data), nozzle))
-    if status == "setting_unconfirmed":
-        # Anycubic Cloud can take a few seconds to show the new setting.
-        for wait in (0, 2, 3):
-            time.sleep(wait)
-            if nozzle_matches(reported_nozzle(read_cloud_properties(printer, token)), nozzle):
-                status = "setting_confirmed"
-                break
-    if status == "setting_confirmed":
-        api.pop("_orc_cloud_properties", None)
-    return status
 
 
 def known_cloud_speed(project):
@@ -1350,17 +1309,12 @@ def dispatch(page, message):
     is_motion = action == "schnitt_device_motion"
     is_ace = action == "schnitt_device_ace"
     is_speed = action == "schnitt_device_speed"
-    is_nozzle = action == "schnitt_device_nozzle"
-    nozzle = requested_nozzle(message) if is_nozzle else None
     speed_mode = message.get("mode")
-    if (is_speed or is_nozzle) and message.get("printer_id") != printer_id:
+    if is_speed and message.get("printer_id") != printer_id:
         send_result("select_kobra")
         return
     if is_speed and (type(speed_mode) is not int or speed_mode not in PRINT_SPEED_MODES):
         send_result("invalid_speed")
-        return
-    if is_nozzle and nozzle is None:
-        send_result("invalid_nozzle")
         return
     ace = ace_order(message) if is_ace else None
     if is_ace and (ace is None or message.get("printer_id") != printer_id):
@@ -1427,14 +1381,10 @@ def dispatch(page, message):
                 post({"setting_confirmed": "fan_state", "setting_unconfirmed": "fan_unconfirmed",
                       "no_setting_connection": "no_fan_connection"}.get(status, status), fan=fan, speed=speed)
                 return
-            if is_speed or is_nozzle:
-                name, value = ("speed", {"mode": speed_mode}) if is_speed else ("nozzle", {"nozzle": nozzle})
-                status = (set_cloud_speed(state, printer, token, speed_mode) if is_speed else
-                          set_cloud_nozzle(state, printer, token, nozzle))
-                if is_nozzle and status == "setting_unconfirmed":
-                    value = {"nozzle": cloud_nozzle(printer, token)}
-                post({"setting_confirmed": name + "_state", "setting_unconfirmed": name + "_unconfirmed",
-                      "no_setting_connection": "no_" + name + "_connection"}.get(status, status), **value)
+            if is_speed:
+                status = set_cloud_speed(state, printer, token, speed_mode)
+                post({"setting_confirmed": "speed_state", "setting_unconfirmed": "speed_unconfirmed",
+                      "no_setting_connection": "no_speed_connection"}.get(status, status), mode=speed_mode)
                 return
             if is_motion:
                 outcome = operate_motion(state, printer, token, movement)
@@ -1497,7 +1447,7 @@ def dispatch(page, message):
                  rack={"type": spool.get("type"), "color": spool.get("color")})
         except Exception as error:
             post("failed", **(lifetime_totals(printer_id) if action == "schnitt_device_info" else
-                              {"detail": str(error)[:200]} if is_speed or is_nozzle else {}))
+                              {"detail": str(error)[:200]} if is_speed else {}))
         finally:
             page._schnitt_device_busy = False
             if result is not None:
@@ -1681,7 +1631,7 @@ class KobraLan:
                  "multiColorBox": "getInfo", "axis": "query", "extfilbox": "query"}
         for kind, action in types.items():
             self.publish(kind, action, {})
-        self.publish("properties", "read", ["hardware_settings", "head_channel_count"])
+        self.publish("properties", "read", ["hardware_settings"])
         self.collect(2.5, lambda _report: types.keys() <= self.reports.keys())
         if "info" not in self.reports:
             raise OSError("The printer did not report its LAN status.")
@@ -1850,15 +1800,6 @@ class KobraLan:
         self.command("print", "update", data)
         return self.snapshot()["speed_mode"] == mode
 
-    def set_nozzle(self, message):
-        nozzle = requested_nozzle(message)
-        if nozzle is None:
-            raise ValueError("Choose a nozzle made for the Kobra S1 Max.")
-        if not self.idle():
-            raise ValueError("The printer must be idle to change its nozzle setting.")
-        self.command("properties", "write", nozzle_payload(nozzle, self.reports.get("properties")))
-        return nozzle_matches(self.snapshot()["nozzle"], nozzle)
-
     def set_control(self, operation, name, value):
         if operation == "light" and type(value) is bool:
             kind, action = "light", "control"
@@ -1970,8 +1911,6 @@ def dispatch_lan(page, message):
                     confirmed = printer.set_control("temperature", message.get("heater"), message.get("temperature"))
                 elif action == "schnitt_device_speed":
                     confirmed = printer.set_speed(message.get("mode"))
-                elif action == "schnitt_device_nozzle":
-                    confirmed = printer.set_nozzle(message)
                 elif action == "schnitt_device_light" and message.get("toggle"):
                     light = printer.snapshot()["light"]
                     if not isinstance(light, bool):

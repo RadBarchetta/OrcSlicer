@@ -86,7 +86,7 @@ class TestAnycubicCloud(TestCase):
         result = self.details(Mock(side_effect=RuntimeError("HTTP 500")))
         self.assertEqual((result["status"], result["print_hours"], result["filament_kg"]), ("failed", 101.5, 3.2))
 
-    def order(self, reply, properties=None, **message):
+    def order(self, reply, **message):
         """Send one Device command to a printer whose live reports come from reply."""
         sent, callbacks = [], {}
         service = self.state.mqtt_service = MagicMock()
@@ -97,8 +97,6 @@ class TestAnycubicCloud(TestCase):
         def http(_method, path, body=None, **_kwargs):
             if "printer/info" in path:
                 return {"code": 1, "data": {"id": 7, "device_status": 1, "is_printing": 1}}
-            if "properties/query" in path:
-                return {"code": 1, "data": properties or {}}
             if "sendOrder" not in path:
                 return {"code": 0}
             sent.append(body)
@@ -131,32 +129,6 @@ class TestAnycubicCloud(TestCase):
         result, sent = self.order(lambda _body: None, type="schnitt_device_speed", mode=1)
         self.assertEqual((result["status"], sent), ("speed_no_job", []))
         self.assertEqual(self.status({"settings": {"print_speed_mode": 1}, "progress": 4})["print"]["speed_mode"], 1)
-
-    def test_nozzle_setting_is_written_and_confirmed(self):
-        installed = {"diameter": "0.4", "material": 1}
-
-        properties = {"hardware_settings": {"value": [installed]}, "head_channel_count": {"value": 1}}
-
-        def reply(body):
-            # The printer applies the setting without a live report.
-            installed.update(body["data"]["hardware_settings"])
-
-        result, sent = self.order(reply, properties, type="schnitt_device_nozzle", diameter=0.6, material=2)
-        self.assertEqual((result["status"], result["nozzle"]), ("nozzle_state", {"diameter": 0.6, "material": 2}))
-        self.assertEqual(sent, [{"order_id": 1253, "printer_id": 7, "data": {
-            "hardware_settings": {"diameter": "0.6", "material": 2}, "head_channel_count": 1}}])
-        # Without a change on the printer, the answer names the nozzle it still reports.
-        clock = SimpleNamespace(sleep=Mock(), monotonic=lambda: 0, time=lambda: 0)
-        with patch.dict(self.scope, {"time": clock}):
-            result, _ = self.order(lambda _body: None, {"hardware_settings": {"diameter": "0.4"}},
-                                   type="schnitt_device_nozzle", diameter=0.6, material=2)
-            self.assertEqual((result["status"], result["nozzle"]),
-                             ("nozzle_unconfirmed", {"diameter": 0.4, "material": None}))
-            result, _ = self.order(lambda _body: None, {"hardware_settings": {"diameter": "0.6"}},
-                                   type="schnitt_device_nozzle", diameter=0.6, material=2)
-            self.assertEqual(result["status"], "nozzle_state")
-        result, sent = self.order(reply, type="schnitt_device_nozzle", diameter=0.25, material=2)
-        self.assertEqual((result["status"], sent), ("invalid_nozzle", []))
 
     def test_opening_device_reads_fans_nozzle_and_speed(self):
         project = {"id": 5, "printer_id": 7, "print_status": 1}

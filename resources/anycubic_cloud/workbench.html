@@ -654,104 +654,74 @@
   }
   showLight(null);
   const speedNames = {1: 'Silent', 2: 'Standard', 3: 'Sport'};
-  const nozzleMaterials = {1: 'brass', 2: 'hardened steel'};
-  const nozzleChoices = [[0.25, 1], [0.4, 1], [0.6, 1], [0.8, 1], [0.4, 2], [0.6, 2], [0.8, 2]];
   let speedMode = null;
   let nozzle = null;
-  function choiceControl(title, icon, field, options, hint, command) {
-    const value = document.createElement('div');
-    value.className = 'value';
-    const tile = controlTile(title, value);
-    if (icon) addControlIcon(tile.querySelector('.label'), icon);
-    const dialog = makeDialog(title);
-    const label = document.createElement('label');
-    label.className = 'choice-field';
-    const select = document.createElement('select');
-    for (const [key, text] of options) select.add(new Option(text, key));
-    label.append(field, select);
-    const note = document.createElement('p');
-    note.className = 'muted choice-hint';
-    note.textContent = hint;
-    dialog.actions.before(label, note);
-    const known = new Set(options.map(([key]) => key));
-    let current = null;
-    let pending;
-    function report(text) {
-      window.clearTimeout(pending);
-      pending = undefined;
-      note.textContent = text;
-      dialog.save.disabled = button.disabled;
+  const speedValue = document.createElement('div');
+  speedValue.className = 'value';
+  const speedTile = controlTile('Print speed', speedValue);
+  const speedDialog = makeDialog('Print speed');
+  const speedField = document.createElement('label');
+  speedField.className = 'choice-field';
+  const speedSelect = document.createElement('select');
+  for (const [mode, name] of Object.entries(speedNames)) speedSelect.add(new Option(name, mode));
+  speedField.append('Speed mode', speedSelect);
+  const speedNote = document.createElement('p');
+  speedNote.className = 'muted choice-hint';
+  speedDialog.actions.before(speedField, speedNote);
+  let pendingSpeed;
+  function reportSpeed(text) {
+    window.clearTimeout(pendingSpeed);
+    pendingSpeed = undefined;
+    speedNote.textContent = text;
+    speedDialog.save.disabled = speedButton.disabled;
+  }
+  const speedButton = tileAction(speedTile, '', () => {
+    reportSpeed('Applies to the current print.');
+    speedSelect.value = String(speedMode ?? '');
+    speedDialog.dialog.showModal();
+    speedSelect.focus();
+  });
+  speedButton.className = 'tile-hit';
+  speedDialog.dialog.addEventListener('close', () => reportSpeed(''));
+  speedDialog.form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (selectedPrinter === null || speedButton.disabled || pendingSpeed) return;
+    if (!speedSelect.value || Number(speedSelect.value) === speedMode) {
+      speedDialog.dialog.close();
+      return;
     }
-    dialog.dialog.addEventListener('close', () => report(hint));
-    const button = tileAction(tile, '', () => {
-      // The printer can report a value that is not on the list, or none.
-      select.querySelector('[data-reported]')?.remove();
-      if (!known.has(current)) {
-        const reported = new Option(current ? value.textContent + ' (current)' : 'Not reported by the printer', current ?? '');
-        reported.dataset.reported = '';
-        select.prepend(reported);
-      }
-      select.value = current ?? '';
-      dialog.dialog.showModal();
-      select.focus();
-    });
-    button.className = 'tile-hit';
-    dialog.form.addEventListener('submit', event => {
-      event.preventDefault();
-      if (selectedPrinter === null || button.disabled || pending) return;
-      if (!select.value || select.value === current) {
-        dialog.dialog.close();
-        return;
-      }
-      if (deviceRequestTimer && (!backgroundDetails || queuedCommand)) {
-        report('Another request is still running. Try again in a moment.');
-        return;
-      }
-      pending = window.setTimeout(() => report('The request timed out.'), 45000);
-      note.textContent = 'Waiting for the printer to confirm…';
-      dialog.save.disabled = true;
-      sendDevice({...command(select.value), printer_id: selectedPrinter});
-    });
-    return {tile, finish(problem) {
-      if (!pending) return;
-      if (problem) report(problem);
-      else dialog.dialog.close();
-    }, show(key, text, enabled, reason) {
-      current = key;
-      value.textContent = text;
-      button.disabled = !enabled;
-      dialog.save.disabled = !enabled || Boolean(pending);
-      button.title = enabled ? '' : reason;
-      button.setAttribute('aria-label', 'Change ' + title.toLowerCase() + ', now ' + (key ? text : 'unknown'));
-    }};
+    if (deviceRequestTimer && (!backgroundDetails || queuedCommand)) {
+      reportSpeed('Another request is still running. Try again in a moment.');
+      return;
+    }
+    pendingSpeed = window.setTimeout(() => reportSpeed('The request timed out.'), 45000);
+    speedNote.textContent = 'Waiting for the printer to confirm…';
+    speedDialog.save.disabled = true;
+    sendDevice({type: 'schnitt_device_speed', mode: Number(speedSelect.value), printer_id: selectedPrinter});
+  });
+  function finishSpeed(problem) {
+    if (!pendingSpeed) return;
+    if (problem) reportSpeed(problem);
+    else speedDialog.dialog.close();
   }
-  const speedControl = choiceControl('Print speed', null, 'Speed mode', Object.entries(speedNames),
-    'Applies to the current print.',
-    value => ({type: 'schnitt_device_speed', mode: Number(value)}));
-  const nozzleControl = choiceControl('Nozzle size', 'nozzle', 'Installed nozzle',
-    nozzleChoices.map(([diameter, material]) => [diameter + '/' + material, diameter + ' mm ' + nozzleMaterials[material]]),
-    'Tells the printer which nozzle you installed. Run a calibration on the printer after swapping nozzles, ' +
-    'and slice with the preset for the same size.',
-    value => {
-      const [diameter, material] = value.split('/').map(Number);
-      return {type: 'schnitt_device_nozzle', diameter, material};
-    });
-  status.append(nozzleControl.tile, speedControl.tile, lightTile);
-  const choiceControls = {schnitt_device_speed: speedControl, schnitt_device_nozzle: nozzleControl};
-  function nozzleText(reported) {
-    const {diameter, material} = reported;
-    return [diameter + ' mm', {1: 'brass', 2: 'steel'}[material] || (material ? 'material ' + material : '')].join(' ').trim();
-  }
-  function showChoices() {
+  // Only shown: the Kobra S1 Max ignores remote changes to its nozzle setting.
+  const nozzleValue = document.createElement('div');
+  nozzleValue.className = 'value';
+  const nozzleTile = controlTile('Nozzle size', nozzleValue);
+  nozzleTile.title = 'Change the nozzle size on the printer.';
+  addControlIcon(nozzleTile.querySelector('.label'), 'nozzle');
+  status.append(nozzleTile, speedTile, lightTile);
+  function showSpeedAndNozzle() {
     const connected = selectedPrinter !== null && printerOnline;
     // The speed belongs to a print. Between prints, a report can still name the mode of the last one.
     const mode = jobRunning ? speedMode : null;
-    speedControl.show(mode && String(mode), speedNames[mode] || (connected && !jobRunning ? 'Not printing' : '—'),
-                      connected && jobRunning,
-                      'Available during a print.');
-    nozzleControl.show(nozzle && nozzle.diameter + '/' + nozzle.material,
-                       nozzle ? nozzleText(nozzle) : '—',
-                       connected && motionReady && !jobRunning, 'Available when the printer is idle.');
+    speedValue.textContent = speedNames[mode] || (connected && !jobRunning ? 'Not printing' : '—');
+    speedButton.disabled = !connected || !jobRunning;
+    speedDialog.save.disabled = speedButton.disabled || Boolean(pendingSpeed);
+    speedButton.title = speedButton.disabled ? 'Available during a print.' : '';
+    speedButton.setAttribute('aria-label', 'Change print speed, now ' + (speedNames[mode] || 'unknown'));
+    nozzleValue.textContent = nozzle ?
+      [nozzle.diameter + ' mm', {1: 'brass', 2: 'steel'}[nozzle.material]].filter(Boolean).join(' ') : '—';
   }
   const deviceButtons = [lightToggle, control.save];
   const material = panel(workbench, 'material');
@@ -1110,7 +1080,7 @@
     for (const button of deviceButtons) button.disabled = selectedPrinter === null || !printerOnline;
     updateMotionButtons();
     updateAceButtons();
-    showChoices();
+    showSpeedAndNozzle();
     const next = queuedCommand;
     queuedCommand = undefined;
     if (next && requestDeviceName === currentDeviceName && printerOnline &&
@@ -1442,8 +1412,8 @@
         heaterLimits = message.heater_limits || {};
         motionReady = message.motion_ready === true;
         if (message.nozzle) nozzle = message.nozzle;
-        choiceControls[message.action]?.finish(message.confirmed ? '' : 'The printer did not confirm the change.' +
-          (message.action === 'schnitt_device_nozzle' && nozzle ? ' It still reports ' + nozzleText(nozzle) + '.' : ''));
+        if (message.action === 'schnitt_device_speed')
+          finishSpeed(message.confirmed ? '' : 'The printer did not confirm the change.');
         if (!backgroundDetails) motionStatus.textContent = motionReady ? 'Check nozzle and bed clearance before moving.' :
                                                 'Axis controls are available when the printer is idle.';
         const boxes = message.material_boxes || [];
@@ -1490,7 +1460,6 @@
           renderControlTelemetry();
         }
         if (message.status === 'speed_state') speedMode = message.mode;
-        else if (message.status === 'nozzle_state') nozzle = message.nozzle;
         if (message.status === 'select_kobra') selectedPrinter = null;
         const position = ['x', 'y', 'z']
           .filter(axis => Number.isFinite(message.coordinates?.[axis]))
@@ -1518,12 +1487,6 @@
           no_speed_connection: 'Live printer monitoring is unavailable. No speed command was sent.',
           speed_no_job: 'The print speed can only change during a print.',
           invalid_speed: 'Choose Silent, Standard or Sport.',
-          nozzle_state: 'Printer reports the new nozzle setting.',
-          nozzle_unconfirmed: 'The nozzle request was sent, but the printer did not confirm it.' +
-            (message.nozzle ? ' It still reports ' + nozzleText(message.nozzle) + '.' : ''),
-          no_nozzle_connection: 'Live printer monitoring is unavailable. No nozzle command was sent.',
-          nozzle_not_idle: 'The nozzle setting can only change while the printer is idle.',
-          invalid_nozzle: 'Choose a nozzle made for the Kobra S1 Max.',
           invalid_motion: 'The chosen axis or jog step is unavailable.',
           motion_not_idle: 'The printer did not report that it is idle.',
           motion_no_connection: 'Live monitoring is unavailable. No motion command was sent.',
@@ -1549,7 +1512,7 @@
           offline: 'The printer is offline.',
           failed: 'Anycubic Cloud did not complete the request.'
         };
-        choiceControls[message.action]?.finish(['speed_state', 'nozzle_state'].includes(message.status) ? '' :
+        if (message.action === 'schnitt_device_speed') finishSpeed(message.status === 'speed_state' ? '' :
           [(lanActive ? lanStatus.textContent : messages[message.status]) || messages.failed, message.detail]
             .filter(Boolean).join(' '));
         finishDevice(backgroundDetails ? null : messages[message.status] || messages.failed, message.action === 'schnitt_device_motion',
@@ -1611,7 +1574,7 @@
       requestedDetailsFor = undefined;
     updateMotionButtons();
     updateAceButtons();
-    showChoices();
+    showSpeedAndNozzle();
     for (const button of deviceButtons) button.disabled = selectedPrinter === null || !printerOnline;
     refreshDetailsOnEntry();
     refreshLightOnEntry();
@@ -1653,7 +1616,7 @@
           metric.card.append(target);
         }
         // Temperatures come first, then fans, then the other settings.
-        nozzleControl.tile.before(metric.card);
+        nozzleTile.before(metric.card);
         const button = tileAction(metric.card, '', () => openControl(metric.control));
         button.className = 'tile-hit';
         button.setAttribute('aria-label', 'Open Control for ' + metric.label.toLowerCase());
@@ -1662,7 +1625,7 @@
       if (metric.target) showReading(metric.target, controlReading(controlFields.chamber));
     }
   }
-  showChoices();
+  showSpeedAndNozzle();
   postNative?.({type: 'schnitt_device_info', operation: 'lan_preferences'});
 })();
 </script>
