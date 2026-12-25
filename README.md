@@ -15,6 +15,8 @@ We thank the OrcaSlicer contributors for the foundation and Quantum Coders for c
 
 The Releases page for this fork provides the Windows x64 installer, the Docker image for Linux AMD64, and SHA-256 checksums. See the [Docker setup guide](scripts/docker/README.md) for installation and browser access.
 
+The Orc Slicer installer is not code signed, so Windows may show "Windows protected your PC" when you run it. Click **More info**, then **Run anyway**. To check your download first, compare its SHA-256 checksum with the `.sha256` file on the Releases page.
+
 Orc Slicer is licensed under the [GNU Affero General Public License, version 3](LICENSE.txt). The bundled [Anycubic Cloud plugin license](resources/anycubic_cloud/bundled/LICENSE) is included with the source.
 
 # Upstream OrcaSlicer links and community
@@ -93,7 +95,7 @@ The [wiki](https://www.orcaslicer.com/wiki) aims to provide a detailed explanati
 
 📥 **[Download the Latest Stable Release](https://github.com/OrcaSlicer/OrcaSlicer/releases/latest)**  
 Visit our GitHub Releases page for the latest stable version of OrcaSlicer, recommended for most users.  
-Windows and macOS release and nightly builds are code signed.
+OrcaSlicer's Windows and macOS release and nightly builds are code signed. Orc Slicer's are not.
 
 ## Nightly Builds
 
