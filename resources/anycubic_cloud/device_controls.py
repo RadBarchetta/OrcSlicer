@@ -1929,15 +1929,6 @@ def dispatch_lan(page, message):
                         raise ValueError("The printer did not report the light state.")
                     confirmed = printer.set_control("light", None, not light)
                 snapshot = printer.snapshot()
-        except ImportError:
-            status, fields = "missing_dependency", {}
-        except PermissionError:
-            status, fields = "permission_required", {}
-        except (ValueError, KeyError, TypeError) as error:
-            status, fields = "failed", {"detail": str(error)[:200]}
-        except Exception:
-            status, fields = "unavailable", {}
-        else:
             status = "ok"
             rack = snapshot["rack"]
             fields = {
@@ -1956,6 +1947,15 @@ def dispatch_lan(page, message):
                 page.post_message({"type": "schnitt_print_target", "lan": True, "host": host})
                 api["_orc_lan_status"] = lan_status(snapshot)
                 page.post_message(api["_orc_lan_status"])
+        except ImportError:
+            status, fields = "missing_dependency", {}
+        except PermissionError:
+            status, fields = "permission_required", {}
+        except (ValueError, KeyError, TypeError) as error:
+            detail = str(error) if type(error) is ValueError else f"{type(error).__name__}: {error}"
+            status, fields = "failed", {"detail": detail[:200]}
+        except Exception as error:
+            status, fields = "unavailable", {"detail": f"{type(error).__name__}: {error}"[:200]}
         finally:
             page._schnitt_lan_busy = False
         if status == "unavailable" and api.get("_orc_lan_mode") is mode:

@@ -343,6 +343,7 @@
   const lanPanel = document.createElement('div');
   lanPanel.hidden = true;
   let lanActive = false;
+  let lanFailing = false;
   const postNative = window.orca?.postMessage.bind(window.orca);
   const lanForm = document.createElement('form');
   lanForm.className = 'lan-form';
@@ -1392,14 +1393,18 @@
         if (message.status === 'ok') {
           try { localStorage.setItem('orc.lanPrinter', message.host); } catch {}
           if (message.confirmed === false) lanStatus.textContent = 'The printer did not confirm the request.';
-          else if (!backgroundDetails || !lanStatus.textContent) lanStatus.textContent = 'Connected';
+          else if (!backgroundDetails || !lanStatus.textContent || lanFailing) lanStatus.textContent = 'Connected';
+          lanFailing = false;
           if (typeof message.enabled === 'boolean') showLight(message.enabled);
         } else {
+          lanFailing = true;
           lanStatus.textContent = {
             permission_required: 'Approve access in the permission prompt, then retry.',
             missing_dependency: 'The LAN Python dependency is missing.',
-            unavailable: 'Unable to connect. Check the address and LAN Mode.'
+            unavailable: 'Unable to connect. Check the address and LAN Mode.',
+            busy: 'Another request is still running.'
           }[message.status] || 'The printer did not confirm the request.';
+          if (message.detail) lanStatus.textContent += ' ' + message.detail;
         }
       }
       if (requestDeviceName !== currentDeviceName) {
@@ -1515,8 +1520,8 @@
           failed: 'Anycubic Cloud did not complete the request.'
         };
         if (message.action === 'schnitt_device_speed') finishSpeed(message.status === 'speed_state' ? '' :
-          [(lanActive ? lanStatus.textContent : messages[message.status]) || messages.failed, message.detail]
-            .filter(Boolean).join(' '));
+          lanActive ? lanStatus.textContent :
+          [messages[message.status] || messages.failed, message.detail].filter(Boolean).join(' '));
         finishDevice(backgroundDetails ? null : messages[message.status] || messages.failed, message.action === 'schnitt_device_motion',
                      message.action === 'schnitt_device_ace', ['fan_state', 'temperature_state'].includes(message.status));
         if (['ace_requested', 'rack_requested'].includes(message.status) && !deviceRequestTimer)
