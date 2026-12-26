@@ -733,8 +733,8 @@ void AMSMaterialsSetting::on_select_reset(wxCommandEvent& event) {
 // ams_filament_id/ams_setting_id from the matched preset. fila_name is kept as the preset name (not
 // the short alias) so the name / name_suffix rules match on the non-rack fleet (no unintended
 // activation of e.g. the PLA Glow rule).
-static DevFilaBlacklist::CheckResult
-sCheckFilamentInfo(PresetBundle*      preset_bundle,
+DevFilaBlacklist::CheckResult
+check_ams_filament(PresetBundle*      preset_bundle,
                    MachineObject*     obj,
                    int                ams_id,
                    int                slot_id,
@@ -824,7 +824,7 @@ void AMSMaterialsSetting::on_select_ok(wxCommandEvent &event)
 
     // check filament info (rack-gated per-nozzle blacklist evaluation)
     PresetBundle* preset_bundle = wxGetApp().preset_bundle;
-    const auto& fila_check_res = sCheckFilamentInfo(preset_bundle, obj, ams_id, slot_id,
+    const auto& fila_check_res = check_ams_filament(preset_bundle, obj, ams_id, slot_id,
                                                     filament_id, ams_filament_id, ams_setting_id);
 
     if (const auto& prohibit_items = fila_check_res.get_items_by_action("prohibition"); !prohibit_items.empty()) {
@@ -1561,6 +1561,11 @@ void AMSMaterialsSetting::on_select_cali_result(wxCommandEvent &evt)
 }
 
 int AMSMaterialsSetting::get_filament_variant_index(const Preset &filament, const std::string &nozzle_diameter_str)
+{
+    return get_ams_filament_variant_index(obj, ams_id, filament, nozzle_diameter_str);
+}
+
+int get_ams_filament_variant_index(MachineObject *obj, int ams_id, const Preset &filament, const std::string &nozzle_diameter_str)
 {
     PresetBundle *preset_bundle = wxGetApp().preset_bundle;
     if (!obj || !preset_bundle)

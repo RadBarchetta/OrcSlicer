@@ -90,6 +90,10 @@
   .schnitt-workbench .dry-overview strong { display: block; margin-top: 4px; }
   .schnitt-workbench button.ace-slot { color: inherit; background: transparent; border: 1px solid transparent; min-width: 0; }
   .schnitt-workbench button.ace-slot:hover { border-color: #008578; }
+  .schnitt-workbench .ace-slot[aria-busy=true] img { animation: slot-changing 1.2s ease-in-out infinite; }
+  .schnitt-workbench .ace-slot[aria-busy=true] { cursor: progress; }
+  @keyframes slot-changing { 50% { opacity: .3; } }
+  @media (prefers-reduced-motion: reduce) { .schnitt-workbench .ace-slot[aria-busy=true] img { animation: none; opacity: .5; } }
   .schnitt-workbench button.ace-slot img { height: 68px; width: 100%; object-fit: contain; }
   .schnitt-workbench .ace-slot[aria-current] { position: relative; }
   .schnitt-workbench .ace-slot[aria-current]::before { content: ''; position: absolute; top: -12px; left: calc(50% - 19px); width: 3px; height: 28px; border-radius: 2px; background: var(--filament, #008578); outline: 1px solid #0003; }
@@ -1061,7 +1065,7 @@
         isHomeZ ? 'Waiting for homing to finish…' : 'Contacting printer…';
     if (lanActive && !background && message.type === 'schnitt_device_info') lanStatus.textContent = 'Contacting printer…';
     deviceRequestTimer = window.setTimeout(() => finishDevice(background ? null : 'The request timed out.', isMotion, isAce),
-                                           isHomeZ ? 80000 : isMotion ? 42000 : 28000);
+                                           isHomeZ ? 80000 : isMotion ? 42000 : isAce ? 50000 : 28000);
     postNative?.(lanActive ? {...message, transport: 'lan', host: lanHost.value.trim()} : message);
   }
 
@@ -1109,13 +1113,15 @@
 
   const spoolSettings = makeDialog('Material Settings', 'material-dialog');
   const dryingSettings = makeDialog('Drying Settings', 'drying-dialog');
-  const materialTypes = ['PLA', 'PETG', 'ABS', 'PACF', 'PC', 'ASA', 'HIPS', 'PA', 'PLA SE'];
+  // The names Anycubic Slicer Next offers for the Kobra S1 Max, in its order.
+  const materialTypes = ['PLA', 'PLA High Speed', 'PLA+', 'PLA Silk', 'PLA Marble', 'PLA Galaxy', 'PLA Glow', 'PLA Matte',
+    'PLA Metal', 'PETG', 'ASA', 'ABS', 'TPU', 'TPU 95A', 'TPU for ACE', 'PLA-CF', 'PVA', 'PA', 'PA6-CF', 'PETG-CF',
+    'PET-CF', 'PC', 'PC-GF', 'PC-CF', 'PAHT-CF'];
   const palette = ['#212721', '#fcfcfd', '#eee6db', '#afb1b1', '#919597', '#767a7d',
     '#e31000', '#ca3343', '#cb487a', '#ff88a3', '#f8d4c2', '#ff7d30', '#eea600',
     '#ffda2a', '#f4e100', '#764832', '#937a69', '#d0b18b', '#00933b', '#658343',
     '#8aaa53', '#b0e66b', '#002c43', '#003482', '#4051a4', '#239ebb', '#90d8ec'];
   const materialSelect = document.createElement('select');
-  for (const type of materialTypes) materialSelect.add(new Option(type, type));
   const spoolColor = document.createElement('input');
   spoolColor.type = 'color';
   const spoolPreview = document.createElement('img');
@@ -1188,12 +1194,49 @@
     const {box, index} = activeSpool;
     const color = spoolColor.value.slice(1).match(/../g).map(hex => parseInt(hex, 16));
     if (sendMaterial(box, box.rack ? 'rack_save' : 'set_spool',
-                     {slot: index, material: materialSelect.value, color})) spoolSettings.dialog.close();
+                     {slot: index, material: materialSelect.value, color})) {
+      spoolSettings.dialog.close();
+      changeSlot({rack: box.rack, box: box.index, slot: index, material: materialSelect.value, color, state: 'changing'});
+    }
   });
+  // Follows a slot from the request, made here or on the Filament page, until the printer reports the new spool.
+  function changeSlot(change) {
+    const entry = materialPanels.get(change.box);
+    if (!entry || Boolean(entry.box.rack) !== Boolean(change.rack)) return;
+    if (change.state === 'changed') {
+      entry.changing.delete(change.slot);
+      const slots = entry.box.slots.filter(slot => slot.index !== change.slot);
+      updateMaterial(entry, {...entry.box, slots: [...slots, {index: change.slot, material: change.material, color: change.color}]});
+      return;
+    }
+    const pending = {...change, deadline: Date.now() + 60000};
+    entry.changing.set(change.slot, pending);
+    updateMaterial(entry, entry.box);
+    const check = () => {
+      if (materialPanels.get(change.box) !== entry || entry.changing.get(change.slot) !== pending) return;
+      if (Date.now() < pending.deadline) {
+        if (printerOnline && !deviceRequestTimer) sendDevice({type: 'schnitt_device_info'}, true);
+        window.setTimeout(check, 3000);
+        return;
+      }
+      updateMaterial(entry, entry.box);
+      aceStatus.textContent = 'The printer did not report the new spool. Refresh device details to check the slot.';
+    };
+    window.setTimeout(check, 3000);
+  }
+  function stopSlotChanges() {
+    for (const entry of materialPanels.values()) {
+      entry.changing.clear();
+      updateMaterial(entry, entry.box);
+    }
+  }
   function openSpool(box, index) {
     activeSpool = {box, index};
     const slot = box.slots.find(entry => entry.index === index);
-    materialSelect.value = materialTypes.includes(slot?.material) ? slot.material : 'PLA';
+    // A slot can still have a name that the list no longer offers.
+    const types = slot?.material && !materialTypes.includes(slot.material) ? [slot.material, ...materialTypes] : materialTypes;
+    materialSelect.replaceChildren(...types.map(type => new Option(type, type)));
+    materialSelect.value = slot?.material || 'PLA';
     spoolColor.value = slotColor(slot) || '#fcfcfd';
     renderSpoolPreview();
     spoolSettings.dialog.showModal();
@@ -1248,8 +1291,14 @@
         image.dataset.color = color || '';
         image.src = spindle(color);
       }
-      label.textContent = slot?.material || 'Empty';
+      const change = entry.changing.get(index);
+      if (change && (Date.now() >= change.deadline ||
+                     (slot?.material === change.material && String(slot.color) === String(change.color))))
+        entry.changing.delete(index);
+      const changing = entry.changing.has(index);
+      label.textContent = changing ? 'Changing to ' + change.material + '…' : slot?.material || 'Empty';
       const button = image.parentElement;
+      button.setAttribute('aria-busy', String(changing));
       const loaded = !box.rack && box.loaded_slot === index;
       if (loaded) button.setAttribute('aria-current', 'true');
       else button.removeAttribute('aria-current');
@@ -1311,7 +1360,7 @@
     for (const box of sources) {
       const panel = document.createElement('div');
       const spools = [];
-      const entry = {box, panel, spools};
+      const entry = {box, panel, spools, changing: new Map()};
       if (!box.rack) {
         const tab = tileAction(tabs, 'ACE ' + (box.index + 1), () => {
           for (const other of materialPanels.values()) {
@@ -1391,8 +1440,14 @@
       if (message.lan && !lanActive) modes[1].click();
       return;
     }
+    if (message?.type === 'orc_slot') {
+      if ((message.transport === 'lan') === lanActive) changeSlot(message);
+      return;
+    }
     if (message?.type === 'schnitt_device_result') {
       if ((message.transport === 'lan') !== lanActive) return;
+      if (message.action === 'schnitt_device_ace' && message.confirmed !== true &&
+          !['ace_requested', 'rack_requested', 'ace_slot_set', 'ace_drying_requested'].includes(message.status)) stopSlotChanges();
       if (lanActive) {
         if (message.host !== lanHost.value.trim()) {
           finishDevice(null);
@@ -1521,6 +1576,7 @@
           ace_temperature_limit: 'Choose a temperature of 55 °C or lower for this ACE.',
           ace_refused: 'Anycubic Cloud refused the ACE request.',
           ace_requested: 'Anycubic Cloud accepted the ACE request. Refresh device details to check the resulting state.',
+          ace_slot_set: 'The printer reports the new spool.',
           ace_drying_requested: 'Waiting for the printer to report its drying state.',
           rack_requested: 'Anycubic Cloud accepted the Rack request. Refresh device details to check the resulting state.',
           busy: 'A device request is already running.',
@@ -1533,7 +1589,7 @@
           [messages[message.status] || messages.failed, message.detail].filter(Boolean).join(' '));
         finishDevice(backgroundDetails ? null : messages[message.status] || messages.failed, message.action === 'schnitt_device_motion',
                      message.action === 'schnitt_device_ace', ['fan_state', 'temperature_state'].includes(message.status));
-        if (['ace_requested', 'rack_requested'].includes(message.status) && !deviceRequestTimer)
+        if (['ace_requested', 'rack_requested', 'ace_slot_set'].includes(message.status) && !deviceRequestTimer)
           sendDevice({type: 'schnitt_device_info'}, true);
       }
       return;

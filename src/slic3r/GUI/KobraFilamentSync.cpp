@@ -142,7 +142,7 @@ static std::string assigned_filament_id(const PresetCollection& filaments, const
     auto*        tracker  = frame ? wxGetApp().mainframe->filament_tracker() : nullptr;
     const auto*  material = tracker ? tracker->kobra_material(tray.slot_index) : nullptr;
     // The printer wins when it reports another material, because the spool was changed without assigning the new one.
-    if (!material || material->preset.empty() || kobra_material_type(material->type) != tray.tray_type)
+    if (!material || material->preset.empty() || kobra_material_type(*material) != tray.tray_type)
         return {};
     for (const Preset& preset : filaments.get_presets())
         if (preset.is_compatible && !preset.filament_id.empty() && (preset.alias == material->preset || preset.name == material->preset))
@@ -153,7 +153,8 @@ static std::string assigned_filament_id(const PresetCollection& filaments, const
 std::string resolve_kobra_filament_id(const PresetCollection& filaments, const std::string& material)
 {
     // Names the ACE uses for materials that presets call something else.
-    static const std::map<std::string, std::string> preset_types = {{"PACF", "PA-CF"}, {"PLA SE", "PLA"}};
+    static const std::map<std::string, std::string> preset_types = {{"PACF", "PA-CF"},     {"PLA SE", "PLA"},    {"PLA Marble", "PLA"},
+                                                                     {"PLA Galaxy", "PLA"}, {"PLA Metal", "PLA"}};
     const auto        renamed = preset_types.find(material);
     const std::string type    = renamed == preset_types.end() ? material : renamed->second;
 

@@ -29,12 +29,27 @@ struct KobraFilamentUpdate
     std::optional<std::vector<PlannedFilament>> started;
     std::string                                 started_file;
     std::optional<std::int64_t>                 cloud_printer;
-    std::string                                 ace_status; // Answer to a change of an ACE slot
+    bool                                        has_rack = false; // Whether `slots` has a reading of the rack
+    std::string                                 ace_status; // Answer to a command for the ACE
+    std::string                                 ace_detail;
+    std::string                                 slot_state; // "changing" or "changed", about `slot`
+    PrinterSlot                                 slot;
 };
 KobraFilamentUpdate parse_kobra_filament_update(const nlohmann::json& message);
 
-// The material name that the ACE knows for a filament type, or empty when it has none.
-std::string kobra_material_type(const std::string& type);
+// The material names that an ACE slot of the Kobra S1 Max can have, as Anycubic Slicer Next offers them.
+const std::vector<std::string>& kobra_materials();
+
+// The name to set on an ACE slot for a material, or empty when none is close.
+std::string kobra_material_type(const FilamentMaterial& material);
+
+struct AmsPreset
+{
+    std::string alias;
+    std::string type;
+};
+// The index of the preset that describes a material best to a Bambu printer, or -1.
+int choose_ams_preset(const std::vector<AmsPreset>& presets, const FilamentMaterial& material);
 
 // Keeps the filament inventory up to date with the printers and serves the Filament page. Owned by the main window
 // and used from the main thread, except where noted.
@@ -71,9 +86,34 @@ private:
     void send_state();
     void send_presets();
     void send_notice(bool ok, const std::string& text);
+    // Pass the color and material of an assigned spool on to its slot.
     void write_kobra_slot(const std::string& slot);
+    void write_ams_slot(const std::string& printer, const std::string& slot);
     void search_catalog(const std::string& query);
     void load_catalog();
+
+    // A slot that was told to change. It is done when the printer reports the new color and material.
+    struct SlotChange
+    {
+        enum class Stage { Queued, Sent, Answered };
+
+        std::string    printer;
+        std::string    slot;
+        std::string    type;
+        std::string    color;       // #RRGGBB
+        std::string    filament_id; // Bambu printers only
+        nlohmann::json message;     // For the Anycubic plugin. Null when the change was not started here.
+        std::int64_t   deadline = 0;
+        Stage          stage    = Stage::Queued;
+    };
+    // These return whether the page has something new to show.
+    bool follow_kobra_slot(const PrinterSlot& slot, bool changed);
+    bool answer_kobra_change(const std::string& status, const std::string& detail);
+    bool finish_slot_changes(const std::string& printer, const std::vector<PrinterSlot>& slots);
+    bool reports_filament(const SlotChange& change) const;
+    void send_kobra_changes();
+    void forget_slot_change(const std::string& printer, const std::string& slot);
+    void poll_slot_changes();
 
     struct ExpectedPrint
     {
@@ -90,7 +130,7 @@ private:
     std::optional<std::int64_t>          m_kobra_cloud_printer;
     std::int64_t                         m_kobra_heard_from = 0;
     std::int64_t                         m_kobra_asked      = 0;
-    bool                                 m_kobra_slot_pending = false;
+    std::vector<SlotChange>              m_changes;
 
     std::shared_ptr<const FilamentCatalog> m_catalog;
     bool                                   m_catalog_loading = false;

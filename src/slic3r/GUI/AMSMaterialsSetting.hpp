@@ -15,6 +15,7 @@
 #include "Widgets/CheckBox.hpp"
 #include "Widgets/ComboBox.hpp"
 #include "Widgets/TextInput.hpp"
+#include "DeviceCore/DevFilaBlackList.h"
 #include "slic3r/Utils/CalibUtils.hpp"
 #include <wx/anybutton.h>
 #include <wx/colour.h>
@@ -49,6 +50,12 @@
 #define AMS_MATERIALS_SETTING_INPUT_SIZE wxSize(FromDIP(90), FromDIP(24))
 
 namespace Slic3r { namespace GUI {
+
+// Looks up the preset of a filament_id and checks whether the printer allows it in this slot.
+DevFilaBlacklist::CheckResult check_ams_filament(PresetBundle* preset_bundle, MachineObject* obj, int ams_id, int slot_id,
+                                                 const std::string& filament_id, std::string& ams_filament_id, std::string& ams_setting_id);
+// Which of a preset's per-variant values apply to the extruder that an AMS feeds.
+int get_ams_filament_variant_index(MachineObject* obj, int ams_id, const Preset& filament, const std::string& nozzle_diameter_str);
 
 class ColorPicker : public wxWindow
 {

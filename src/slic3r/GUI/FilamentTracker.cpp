@@ -15,6 +15,8 @@
 #include <utility>
 #include <vector>
 
+#include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem/operations.hpp>
 #include <boost/filesystem/path.hpp>
 #include <boost/format.hpp>
@@ -27,6 +29,8 @@
 #include <wx/timer.h>
 #include <wx/utils.h>
 
+#include "AMSMaterialsSetting.hpp"
+#include "DeviceCore/DevConfigUtil.h"
 #include "DeviceCore/DevDefs.h"
 #include "DeviceCore/DevExtruderSystem.h"
 #include "DeviceCore/DevFilaSystem.h"
@@ -39,6 +43,7 @@
 #include "MainFrame.hpp"
 #include "libslic3r/AppConfig.hpp"
 #include "libslic3r/Preset.hpp"
+#include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/ProjectTask.hpp"
 #include "libslic3r/PresetBundle.hpp"
 #include "libslic3r/Thread.hpp"
@@ -58,6 +63,8 @@ const std::string KOBRA = "kobra";
 const std::string EXTERNAL_SLOT = "255:0";
 
 constexpr int          TICK_MS         = 5000;
+constexpr int          CHANGE_TICK_MS  = 1500; // While a slot is being changed
+constexpr std::int64_t CHANGE_TIMEOUT  = 60;   // s
 constexpr std::int64_t IDLE_CONFIRMED  = 30;  // s without a job before a print counts as over, since reports can skip it
 constexpr std::int64_t KOBRA_POLL      = 20;  // s, when the Device page doesn't ask by itself
 constexpr std::int64_t KOBRA_IDLE_POLL = 60;  // s
@@ -119,14 +126,45 @@ std::vector<PrinterSlot> kobra_slots(const json& boxes, const json& rack)
                              color == entry.end() ? std::string() : hex_color(*color)});
         }
     }
-    if (slots.empty()) {
-        const auto color = rack.find("color");
-        slots.push_back({EXTERNAL_SLOT, _u8L("Spool holder"), text(rack, "type"), color == rack.end() ? std::string() : hex_color(*color)});
-    }
+    const auto color = rack.find("color");
+    slots.push_back({EXTERNAL_SLOT, _u8L("Rack"), text(rack, "type"), color == rack.end() ? std::string() : hex_color(*color)});
     return slots;
 }
 
+// Upper case and without spaces, since "PLA +" and "PLA+" are the same.
+std::string plain_name(const std::string& name)
+{
+    std::string plain;
+    for (const char c : name)
+        if (c != ' ')
+            plain += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return plain;
+}
+
+// "PA" for "PA6-GF"
+std::string base_polymer(const std::string& type)
+{
+    std::string base;
+    for (const char c : type) {
+        if (!std::isalpha(static_cast<unsigned char>(c)))
+            break;
+        base += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    }
+    return base;
+}
+
 std::string preset_label(const Preset& preset) { return preset.alias.empty() ? preset.name : preset.alias; }
+
+// The tray of a slot ID, or null. An AMS has numbered trays, and the spool holder is a unit of its own.
+DevAmsTray* ams_tray(MachineObject& machine, const std::string& slot)
+{
+    const std::string unit = slot.substr(0, slot.find(':'));
+    for (DevAmsTray& tray : machine.vt_slot)
+        if (tray.id == unit)
+            return &tray;
+    const auto system = machine.GetFilaSystem();
+    return system && slot.find(':') != std::string::npos ? system->GetAmsTray(unit, slot.substr(slot.find(':') + 1)) : nullptr;
+}
 
 FilamentTracker* tracker()
 {
@@ -135,21 +173,75 @@ FilamentTracker* tracker()
 
 } // namespace
 
-std::string kobra_material_type(const std::string& type)
+const std::vector<std::string>& kobra_materials()
 {
-    std::string name;
-    for (const char c : type)
-        name += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    static const std::vector<std::string> names = {"PLA",       "PLA High Speed", "PLA+", "PLA Silk", "PLA Marble", "PLA Galaxy", "PLA Glow",
+                                                   "PLA Matte", "PLA Metal",      "PETG", "ASA",      "ABS",        "TPU",        "TPU 95A",
+                                                   "TPU for ACE", "PLA-CF",       "PVA",  "PA",       "PA6-CF",     "PETG-CF",    "PET-CF",
+                                                   "PC",        "PC-GF",          "PC-CF", "PAHT-CF"};
+    return names;
+}
+
+std::string kobra_material_type(const FilamentMaterial& material)
+{
+    const auto listed = [](const std::string& name) {
+        const std::string wanted = plain_name(name);
+        const auto&       names  = kobra_materials();
+        const auto        it     = std::find_if(names.begin(), names.end(), [&](const std::string& known) { return plain_name(known) == wanted; });
+        return it == names.end() ? std::string() : *it;
+    };
+    if (const std::string chosen = listed(material.ace_type); !chosen.empty())
+        return chosen;
+    // Anycubic's presets are named after the materials that its printers know.
+    static const std::string brand = "Anycubic ";
+    if (material.preset.rfind(brand, 0) == 0)
+        if (const std::string preset = listed(material.preset.substr(brand.size(), material.preset.find(" @") - brand.size())); !preset.empty())
+            return preset;
+    if (const std::string same = listed(material.type); !same.empty())
+        return same;
+
+    // Other composites and blends, such as PA6-GF or PLA Wood, go by the closest name.
+    const std::string name = plain_name(material.type);
     if (name.rfind("PA", 0) == 0 || name == "NYLON")
-        return name.find("CF") != std::string::npos ? "PACF" : "PA";
-    if (name == "PLA SE")
-        return name;
-    // The ACE has no composites or blends, so a filament such as PLA+ or PETG-CF goes by its base polymer.
-    static const std::array<const char*, 6> bases = {"PLA", "PETG", "ABS", "ASA", "HIPS", "PC"};
-    for (const std::string base : bases)
-        if (name.rfind(base, 0) == 0 && (name.size() == base.size() || !std::isalpha(static_cast<unsigned char>(name[base.size()]))))
-            return base;
-    return {};
+        return name.find("CF") == std::string::npos ? "PA" : name.rfind("PAHT", 0) == 0 ? "PAHT-CF" : "PA6-CF";
+    const std::string base = base_polymer(material.type);
+    return base == "PLA" || base == "PETG" || base == "ABS" || base == "ASA" || base == "TPU" || base == "PC" || base == "PVA" ? base : "";
+}
+
+int choose_ams_preset(const std::vector<AmsPreset>& presets, const FilamentMaterial& material)
+{
+    const auto find = [&presets](const auto& accept) {
+        const auto it = std::find_if(presets.begin(), presets.end(), accept);
+        return it == presets.end() ? -1 : static_cast<int>(it - presets.begin());
+    };
+    if (!material.preset.empty())
+        if (const int chosen = find([&](const AmsPreset& preset) { return preset.alias == material.preset; }); chosen >= 0)
+            return chosen;
+
+    // A preset for this very product, such as "PolyLite PLA" for "Polymaker PolyLite PLA Teal". The longest name says most.
+    const std::string maker = material.manufacturer == "Bambu Lab" ? "Bambu" : material.manufacturer;
+    const std::string title = plain_name(maker + material.name);
+    const std::string base  = base_polymer(material.type);
+    int               best  = -1;
+    for (size_t i = 0; i < presets.size(); ++i)
+        if (presets[i].alias.rfind("Generic ", 0) != 0 && base_polymer(presets[i].type) == base &&
+            title.find(plain_name(presets[i].alias)) != std::string::npos &&
+            (best < 0 || presets[i].alias.size() > presets[best].alias.size()))
+            best = static_cast<int>(i);
+    if (best >= 0)
+        return best;
+
+    for (const std::string& type : {plain_name(material.type), base}) {
+        const auto same_type = [&](const AmsPreset& preset) { return !type.empty() && plain_name(preset.type) == type; };
+        int        match     = find([&](const AmsPreset& preset) { return plain_name(preset.alias) == "GENERIC" + type; });
+        if (match < 0)
+            match = find([&](const AmsPreset& preset) { return preset.alias.rfind("Generic ", 0) == 0 && same_type(preset); });
+        if (match < 0)
+            match = find(same_type);
+        if (match >= 0)
+            return match;
+    }
+    return -1;
 }
 
 KobraFilamentUpdate parse_kobra_filament_update(const json& message)
@@ -172,16 +264,26 @@ KobraFilamentUpdate parse_kobra_filament_update(const json& message)
         return update;
     }
 
+    if (type == "orc_slot") {
+        const auto color = message.find("color");
+        const int  box   = static_cast<int>(number(message, "box", -1));
+        const int  slot  = static_cast<int>(number(message, "slot", -1));
+        update.slot_state = text(message, "state");
+        update.slot = {flag(message, "rack") ? EXTERNAL_SLOT : std::to_string(box) + ":" + std::to_string(slot), "", text(message, "material"),
+                       color == message.end() ? std::string() : hex_color(*color)};
+        return update;
+    }
+
     if (type == "schnitt_device_result" || type == "schnitt_filament_slots") {
         const bool lan = text(message, "transport") == "lan";
         if (text(message, "action") == "schnitt_device_ace")
-            update.ace_status = text(message, "status") == "ok" && message.contains("confirmed") && message["confirmed"] == false ?
-                                    "unconfirmed" :
-                                    text(message, "status");
+            update.ace_status = text(message, "status");
+        update.ace_detail = text(message, "detail");
         const auto boxes = message.find(type == "schnitt_filament_slots" ? "boxes" : "material_boxes");
         if (text(message, "status") != "ok" || boxes == message.end() || !boxes->is_array())
             return update;
-        update.slots = kobra_slots(*boxes, part(message, "rack"));
+        update.slots    = kobra_slots(*boxes, part(message, "rack"));
+        update.has_rack = message.contains("rack");
         for (const json& box : *boxes)
             if (const int slot = static_cast<int>(number(box, "loaded_slot", -1)); slot >= 0)
                 update.loaded_slot = std::to_string(static_cast<int>(number(box, "index", 0))) + ":" + std::to_string(slot);
@@ -233,8 +335,8 @@ FilamentTracker::~FilamentTracker() { m_timer.Stop(); }
 
 void FilamentTracker::on_kobra_message(const std::string& message)
 {
-    static const std::array<const char*, 4> types = {"\"status\"", "\"schnitt_device_result\"", "\"schnitt_filament_slots\"",
-                                                     "\"orc_print_started\""};
+    static const std::array<const char*, 5> types = {"\"status\"", "\"schnitt_device_result\"", "\"schnitt_filament_slots\"",
+                                                     "\"orc_print_started\"", "\"orc_slot\""};
     if (!wxTheApp || std::none_of(types.begin(), types.end(), [&](const char* type) { return message.find(type) != std::string::npos; }))
         return;
     json parsed = json::parse(message, nullptr, false);
@@ -258,6 +360,11 @@ void FilamentTracker::handle_kobra_message(const json& message)
         const bool gap = m_inventory.has_active_print(KOBRA) && update.loaded_slot == EXTERNAL_SLOT && !m_kobra_loaded_slot.empty() &&
                          m_kobra_loaded_slot != EXTERNAL_SLOT;
         if (!gap) {
+            if (const InventoryPrinter* known = m_inventory.printer(KOBRA); known && !update.has_rack && !update.slots->empty())
+                for (const PrinterSlot& slot : known->slots)
+                    if (slot.id == EXTERNAL_SLOT)
+                        update.slots->back() = slot;
+            changed |= finish_slot_changes(KOBRA, *update.slots);
             changed |= m_inventory.set_printer_slots(KOBRA, "Anycubic Kobra S1 Max", std::move(*update.slots));
             if (!update.loaded_slot.empty())
                 m_kobra_loaded_slot = update.loaded_slot;
@@ -281,14 +388,10 @@ void FilamentTracker::handle_kobra_message(const json& message)
                 changed |= m_inventory.report_print(KOBRA, *update.report, since);
         }
     }
-    if (!update.ace_status.empty() && m_kobra_slot_pending) {
-        m_kobra_slot_pending = false;
-        const bool ok        = update.ace_status == "ok" || update.ace_status == "ace_requested";
-        send_notice(ok, ok ? _u8L("The color and material were sent to the printer.") :
-                             update.ace_status == "ace_not_idle" ?
-                             _u8L("The spool is assigned, but the printer is busy. Set the color and material of the slot when it is idle.") :
-                             _u8L("The spool is assigned, but the printer did not accept the color and material. Check the slot on the Device page."));
-    }
+    if (!update.slot_state.empty())
+        changed |= follow_kobra_slot(update.slot, update.slot_state == "changed");
+    if (!update.ace_status.empty())
+        changed |= answer_kobra_change(update.ace_status, update.ace_detail);
     if (changed)
         send_state();
 }
@@ -299,6 +402,7 @@ void FilamentTracker::on_timer(wxTimerEvent&)
         return;
     poll_device_printers();
     poll_kobra();
+    poll_slot_changes();
 }
 
 void FilamentTracker::poll_kobra()
@@ -361,6 +465,8 @@ void FilamentTracker::poll_device_printers()
             continue;
         const std::string printer = "device:" + dev_id;
         changed |= update_slots(*machine, printer);
+        if (const InventoryPrinter* known = m_inventory.printer(printer))
+            changed |= finish_slot_changes(printer, known->slots);
         PrintReport report;
         report.active = MachineObject::is_in_printing_status(machine->print_status);
         // A print that was not sent from here has a known weight when Bambu's cloud describes it.
@@ -416,8 +522,13 @@ void FilamentTracker::send_state()
     state["type"]      = "state";
     state["kobra"]     = KOBRA;
     state["loaded"]    = {{KOBRA, m_kobra_loaded_slot}};
+    state["ace_types"] = kobra_materials();
     for (json& material : state["materials"])
-        material["kobra_type"] = kobra_material_type(text(material, "type"));
+        if (const FilamentMaterial* known = m_inventory.material(material["id"]))
+            material["kobra_type"] = kobra_material_type(*known);
+    state["changing"] = json::object();
+    for (const SlotChange& change : m_changes)
+        state["changing"][change.printer].push_back(change.slot);
     send(state);
 }
 
@@ -454,42 +565,241 @@ void FilamentTracker::on_page_message(const json& message)
     }
     const std::string error = m_inventory.apply(message, now());
     send({{"type", "result"}, {"request", message.value("request", json())}, {"error", error}});
+    if (error.empty() && command == "assign") {
+        const std::string printer = text(message, "printer"), slot = text(message, "slot");
+        forget_slot_change(printer, slot);
+        if (flag(message, "update_printer") && m_inventory.material_in_slot(printer, slot))
+            printer == KOBRA ? write_kobra_slot(slot) : write_ams_slot(printer, slot);
+    }
     send_state();
-    if (error.empty() && command == "assign" && text(message, "printer") == KOBRA && flag(message, "update_printer"))
-        write_kobra_slot(text(message, "slot"));
 }
 
 void FilamentTracker::write_kobra_slot(const std::string& slot)
 {
-    const FilamentMaterial* material = m_inventory.material_in_slot(KOBRA, slot);
-    if (!material || slot == EXTERNAL_SLOT || slot.find(':') == std::string::npos)
-        return;
-    const std::string type = kobra_material_type(material->type);
+    const FilamentMaterial& material = *m_inventory.material_in_slot(KOBRA, slot);
+    const std::string       type     = kobra_material_type(material);
     if (type.empty()) {
-        send_notice(false, (boost::format(_u8L("The spool is assigned, but the ACE has no setting for %1%. Set the slot on the printer.")) %
-                            material->type).str());
+        send_notice(false, (boost::format(_u8L("The spool is assigned, but the ACE has no setting for %1%. Edit the material and choose an ACE material.")) %
+                            material.type).str());
         return;
     }
-    json message = {{"type", "schnitt_device_ace"}, {"operation", "set_spool"}, {"material", type}};
+    json message = {{"type", "schnitt_device_ace"}, {"operation", slot == EXTERNAL_SLOT ? "rack_save" : "set_spool"}, {"material", type}};
     try {
-        message["box"]  = std::stoi(slot);
-        message["slot"] = std::stoi(slot.substr(slot.find(':') + 1));
-        const int color  = std::stoi(material->color.substr(1), nullptr, 16);
+        if (slot != EXTERNAL_SLOT) {
+            message["box"]  = std::stoi(slot);
+            message["slot"] = std::stoi(slot.substr(slot.find(':') + 1));
+        }
+        const int color  = std::stoi(material.color.substr(1), nullptr, 16);
         message["color"] = {(color >> 16) & 255, (color >> 8) & 255, color & 255};
     } catch (const std::exception&) {
         return;
     }
-    const std::string target = kobra_cloud_selected_printer();
+    m_changes.push_back({KOBRA, slot, type, boost::to_upper_copy(material.color), "", std::move(message), now() + CHANGE_TIMEOUT});
+    m_timer.Start(CHANGE_TICK_MS);
+    send_kobra_changes();
+}
+
+void FilamentTracker::send_kobra_changes()
+{
+    // The plugin does one thing at a time.
+    const auto stage = [this](SlotChange::Stage wanted) {
+        return std::find_if(m_changes.begin(), m_changes.end(),
+                            [wanted](const SlotChange& change) { return change.printer == KOBRA && change.stage == wanted; });
+    };
+    const auto next = stage(SlotChange::Stage::Queued);
+    if (next == m_changes.end() || stage(SlotChange::Stage::Sent) != m_changes.end())
+        return;
+    json              message = next->message;
+    const std::string target  = kobra_cloud_selected_printer();
     if (target.rfind("lan:", 0) == 0) {
         message["transport"] = "lan";
         message["host"]      = target.substr(4);
     } else if (m_kobra_cloud_printer) {
         message["printer_id"] = *m_kobra_cloud_printer;
     }
-    m_kobra_slot_pending = true;
+    next->stage = SlotChange::Stage::Sent;
     if (target.empty() || !send_kobra_plugin_message(message.dump())) {
-        m_kobra_slot_pending = false;
+        m_changes.erase(next);
         send_notice(false, _u8L("The spool is assigned, but the printer is not connected, so its slot keeps the old color and material."));
+    }
+}
+
+bool FilamentTracker::follow_kobra_slot(const PrinterSlot& slot, bool changed)
+{
+    if (!changed) {
+        // Started on the Device page, unless it is known.
+        const bool known = std::any_of(m_changes.begin(), m_changes.end(),
+                                       [&](const SlotChange& change) { return change.printer == KOBRA && change.slot == slot.id; });
+        if (known)
+            return false;
+        m_changes.push_back({KOBRA, slot.id, slot.type, slot.color, "", json(), now() + CHANGE_TIMEOUT, SlotChange::Stage::Sent});
+        m_timer.Start(CHANGE_TICK_MS);
+        return true;
+    }
+    const InventoryPrinter* printer = m_inventory.printer(KOBRA);
+    if (!printer)
+        return false;
+    std::vector<PrinterSlot> slots = printer->slots;
+    for (PrinterSlot& known : slots)
+        if (known.id == slot.id) {
+            known.type  = slot.type;
+            known.color = slot.color;
+        }
+    finish_slot_changes(KOBRA, slots);
+    m_inventory.set_printer_slots(KOBRA, printer->name, std::move(slots));
+    return true;
+}
+
+bool FilamentTracker::answer_kobra_change(const std::string& status, const std::string& detail)
+{
+    const auto change = std::find_if(m_changes.begin(), m_changes.end(), [](const SlotChange& candidate) {
+        return candidate.printer == KOBRA && candidate.stage == SlotChange::Stage::Sent;
+    });
+    if (change == m_changes.end())
+        return false;
+    if (status == "ok" || status == "ace_requested" || status == "ace_slot_set" || status == "rack_requested") {
+        change->stage = SlotChange::Stage::Answered;
+    } else if (status == "busy" && !change->message.is_null()) {
+        change->stage = SlotChange::Stage::Queued; // Tried again with the next tick
+        return false;
+    } else {
+        // The Device page reports the problems of its own changes.
+        const bool own = !change->message.is_null();
+        m_changes.erase(change);
+        if (own && status == "ace_not_idle")
+            send_notice(false, _u8L("The spool is assigned, but the printer is busy. Set the color and material of the slot when it is idle."));
+        else if (own)
+            send_notice(false, _u8L("The spool is assigned, but the printer did not accept the color and material. Check the slot on the Device page.") +
+                                   (detail.empty() ? "" : " " + detail));
+    }
+    send_kobra_changes();
+    return true;
+}
+
+void FilamentTracker::write_ams_slot(const std::string& printer, const std::string& slot)
+{
+    const FilamentMaterial& material = *m_inventory.material_in_slot(printer, slot);
+    DeviceManager*          devices  = wxGetApp().getDeviceManager();
+    PresetBundle*           bundle   = wxGetApp().preset_bundle;
+    MachineObject*          machine  = devices ? devices->get_my_machine(printer.substr(printer.find(':') + 1)) : nullptr;
+    DevAmsTray*             tray     = machine ? ams_tray(*machine, slot) : nullptr;
+    if (!bundle || !tray || !machine->is_connected()) {
+        send_notice(false, _u8L("The spool is assigned, but the printer is not connected, so its slot keeps the old color and material."));
+        return;
+    }
+    if (DevFilaSystem::IsBBL_Filament(tray->tag_uid)) {
+        send_notice(true, _u8L("The spool is assigned. The printer reads this slot from the tag of the Bambu spool, so its color and material can't be changed."));
+        return;
+    }
+
+    const int         unit   = std::stoi(slot);
+    const std::string nozzle = (boost::format("%.1f") % machine->GetExtderSystem()->GetNozzleDiameter(0)).str();
+    const auto        usable = bundle->get_filament_presets_for_machine(DevPrinterConfigUtil::get_printer_display_name(machine->printer_type), nozzle,
+                                                                        machine->is_support_user_preset);
+    std::vector<AmsPreset> choices;
+    for (Preset* preset : usable) {
+        std::string shown_type;
+        choices.push_back({bundle->filaments.get_preset_alias(*preset, true), preset->get_filament_type(shown_type)});
+    }
+    const int chosen = choose_ams_preset(choices, material);
+    if (chosen < 0) {
+        send_notice(false, (boost::format(_u8L("The spool is assigned, but the printer has no filament preset for %1%. Set the slot on the Device page.")) %
+                            material.type).str());
+        return;
+    }
+    const Preset& preset = *usable[chosen];
+    std::string   filament_id, setting_id;
+    const auto    check = check_ams_filament(bundle, machine, unit, std::stoi(slot.substr(slot.find(':') + 1)), preset.filament_id, filament_id, setting_id);
+    if (const auto refused = check.get_items_by_action("prohibition"); !refused.empty()) {
+        send_notice(false, _u8L("The spool is assigned, but its color and material were not sent to the printer.") + " " + into_u8(refused.front().info_msg));
+        return;
+    }
+
+    const int  variant = get_ams_filament_variant_index(machine, unit, preset, nozzle);
+    const auto degrees = [&](const char* key) {
+        const auto* values = preset.config.option<ConfigOptionInts>(key);
+        return values && !values->empty() ? values->get_at(variant) : 0;
+    };
+    const std::string        color = boost::to_upper_copy(material.color.substr(1)) + "FF";
+    std::vector<std::string> colors;
+    if (machine->is_support_filament_manual_multi_color)
+        colors.push_back(color);
+    if (machine->command_ams_filament_settings(unit, std::stoi(slot.substr(slot.find(':') + 1)), filament_id, setting_id, color, choices[chosen].type,
+                                               degrees("nozzle_temperature_range_low"), degrees("nozzle_temperature_range_high"), colors) < 0) {
+        send_notice(false, _u8L("The spool is assigned, but the printer did not accept the color and material. Check the slot on the Device page."));
+        return;
+    }
+    m_changes.push_back({printer, slot, choices[chosen].type, "#" + color.substr(0, 6), filament_id, json(), now() + CHANGE_TIMEOUT,
+                         SlotChange::Stage::Answered});
+    m_timer.Start(CHANGE_TICK_MS);
+}
+
+bool FilamentTracker::finish_slot_changes(const std::string& printer, const std::vector<PrinterSlot>& slots)
+{
+    const auto shown = [&](const SlotChange& change) {
+        if (change.printer != printer)
+            return false;
+        const auto slot = std::find_if(slots.begin(), slots.end(), [&](const PrinterSlot& candidate) { return candidate.id == change.slot; });
+        return slot != slots.end() && boost::iequals(slot->color, change.color) && (slot->type == change.type || reports_filament(change));
+    };
+    const auto done = std::remove_if(m_changes.begin(), m_changes.end(), shown);
+    if (done == m_changes.end())
+        return false;
+    m_changes.erase(done, m_changes.end());
+    send_notice(true, _u8L("The printer has the new color and material."));
+    return true;
+}
+
+bool FilamentTracker::reports_filament(const SlotChange& change) const
+{
+    // A Bambu printer can name the type of a preset differently, but keeps its ID.
+    DeviceManager* devices = change.filament_id.empty() ? nullptr : wxGetApp().getDeviceManager();
+    MachineObject* machine = devices ? devices->get_my_machine(change.printer.substr(change.printer.find(':') + 1)) : nullptr;
+    const DevAmsTray* tray = machine ? ams_tray(*machine, change.slot) : nullptr;
+    return tray && tray->setting_id == change.filament_id;
+}
+
+void FilamentTracker::forget_slot_change(const std::string& printer, const std::string& slot)
+{
+    m_changes.erase(std::remove_if(m_changes.begin(), m_changes.end(),
+                                   [&](const SlotChange& change) { return change.printer == printer && change.slot == slot; }),
+                    m_changes.end());
+}
+
+void FilamentTracker::poll_slot_changes()
+{
+    if (m_changes.empty()) {
+        if (m_timer.GetInterval() != TICK_MS)
+            m_timer.Start(TICK_MS);
+        return;
+    }
+    const std::int64_t time    = now();
+    const auto         expired = std::stable_partition(m_changes.begin(), m_changes.end(),
+                                                       [time](const SlotChange& change) { return change.deadline > time; });
+    if (expired != m_changes.end()) {
+        // The Device page reports the problems of its own changes.
+        const bool own = std::any_of(expired, m_changes.end(),
+                                     [](const SlotChange& change) { return !change.message.is_null() || !change.filament_id.empty(); });
+        m_changes.erase(expired, m_changes.end());
+        if (own)
+            send_notice(false, _u8L("The spool is assigned, but the printer did not report the new color and material. Check the slot on the Device page."));
+        send_state();
+    }
+    send_kobra_changes();
+    const auto of_kobra = [this](SlotChange::Stage stage) {
+        return std::any_of(m_changes.begin(), m_changes.end(),
+                           [stage](const SlotChange& change) { return change.printer == KOBRA && change.stage == stage; });
+    };
+    // Accepted, but not in a report yet.
+    if (of_kobra(SlotChange::Stage::Answered) && !of_kobra(SlotChange::Stage::Sent)) {
+        const std::string target = kobra_cloud_selected_printer();
+        json              ask    = {{"type", "schnitt_device_info"}};
+        if (target.rfind("lan:", 0) == 0) {
+            ask["transport"] = "lan";
+            ask["host"]      = target.substr(4);
+        }
+        if (!target.empty())
+            send_kobra_plugin_message(ask.dump());
     }
 }
 

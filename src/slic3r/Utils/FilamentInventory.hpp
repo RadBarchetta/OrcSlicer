@@ -19,6 +19,7 @@ struct FilamentMaterial
     std::string type  = "PLA";
     std::string color = "#808080"; // #RRGGBB
     std::string preset;            // Filament preset to slice with, may be empty
+    std::string ace_type;          // Material name to set on an ACE slot, or empty to derive it
     std::string notes;
     double      diameter     = 1.75; // mm
     double      density      = 1.24; // g/cm3
@@ -33,6 +34,7 @@ struct FilamentSpool
 {
     int         id          = 0;
     int         material_id = 0;
+    int         number      = 0;    // Tells spools of the same material apart, counted from 1 for each material
     double      initial     = 1000; // g
     // g. Goes below zero when more was charged than the spool was thought to hold, so that a refund is exact.
     double      remaining = 1000;
@@ -137,7 +139,9 @@ public:
     bool report_print(const std::string& printer, const PrintReport& report, std::int64_t now);
     bool has_active_print(const std::string& printer) const { return m_prints.count(printer) != 0; }
 
-    // The spool in a slot and its material, or null.
+    // These return null when there is none.
+    const InventoryPrinter* printer(const std::string& key) const;
+    const FilamentMaterial* material(int id) const;
     const FilamentMaterial* material_in_slot(const std::string& printer, const std::string& slot) const;
 
     // Picks up changes that another window wrote to the file. Returns whether there were any.
@@ -160,6 +164,7 @@ private:
     FilamentMaterial* find_material(int id);
     FilamentSpool*    find_spool(int id);
     std::string       spool_name(int id) const;
+    int               free_number(int material_id) const;
     int               spool_in_slot(const std::string& printer, const std::string& slot) const;
 
     void charge(const std::string& printer, TrackedPrint& print, const std::string& slot, double grams);

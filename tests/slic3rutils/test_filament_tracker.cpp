@@ -1,10 +1,15 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <string>
+#include <vector>
+
 #include <nlohmann/json.hpp>
 
 #include "slic3r/GUI/FilamentTracker.hpp"
+#include "slic3r/Utils/FilamentInventory.hpp"
 
+using namespace Slic3r;
 using namespace Slic3r::GUI;
 using Catch::Approx;
 using nlohmann::json;
@@ -17,12 +22,14 @@ TEST_CASE("The slots of the ACE are read from the Kobra details", "[FilamentTrac
             {"index": 0, "material": "PETG", "color": [0, 128, 255]},
             {"index": 2, "material": "", "color": null}]}]})"));
     REQUIRE(update.slots);
-    REQUIRE(update.slots->size() == 2);
+    REQUIRE(update.slots->size() == 3);
     CHECK(update.slots->at(0).id == "1:0");
     CHECK(update.slots->at(0).type == "PETG");
     CHECK(update.slots->at(0).color == "#0080FF");
     CHECK(update.slots->at(1).id == "1:2");
     CHECK(update.slots->at(1).color.empty());
+    CHECK(update.slots->at(2).id == "255:0"); // The rack
+    CHECK_FALSE(update.has_rack);
     CHECK(update.loaded_slot == "1:2");
     CHECK(update.cloud_printer == 7);
 }
@@ -72,12 +79,63 @@ TEST_CASE("Kobra print progress counts only while it prints", "[FilamentTracker]
     CHECK_FALSE(parse_kobra_filament_update(message).report);
 }
 
-TEST_CASE("Filament types go by the material names of the ACE", "[FilamentTracker]")
+TEST_CASE("A slot that the Kobra is changing is recognized", "[FilamentTracker]")
 {
-    CHECK(kobra_material_type("PLA+") == "PLA");
-    CHECK(kobra_material_type("petg-cf") == "PETG");
-    CHECK(kobra_material_type("PA6-CF") == "PACF");
-    CHECK(kobra_material_type("Nylon") == "PA");
-    CHECK(kobra_material_type("PCTG").empty());
-    CHECK(kobra_material_type("TPU").empty());
+    json message = json::parse(R"({"type": "orc_slot", "state": "changing", "rack": false, "box": 1, "slot": 3, "material": "PA6-CF", "color": [1, 2, 255]})");
+    auto update  = parse_kobra_filament_update(message);
+    CHECK(update.slot_state == "changing");
+    CHECK(update.slot.id == "1:3");
+    CHECK(update.slot.type == "PA6-CF");
+    CHECK(update.slot.color == "#0102FF");
+    message["rack"] = true;
+    CHECK(parse_kobra_filament_update(message).slot.id == "255:0");
+}
+
+TEST_CASE("Materials go by the names that the ACE knows", "[FilamentTracker]")
+{
+    const auto named = [](const char* type, const char* preset = "", const char* chosen = "") {
+        FilamentMaterial material;
+        material.type     = type;
+        material.preset   = preset;
+        material.ace_type = chosen;
+        return kobra_material_type(material);
+    };
+    CHECK(named("PLA +") == "PLA+");
+    CHECK(named("petg-cf") == "PETG-CF");
+    CHECK(named("PC-GF") == "PC-GF");
+    CHECK(named("PA6") == "PA");
+    CHECK(named("PA6-GF") == "PA");
+    CHECK(named("PA12-CF") == "PA6-CF");
+    CHECK(named("PAHT-CF") == "PAHT-CF");
+    CHECK(named("TPU 85A") == "TPU");
+    CHECK(named("PLA Wood") == "PLA");
+    CHECK(named("PCTG").empty());
+    CHECK(named("PLA", "Anycubic PLA Silk") == "PLA Silk");
+    CHECK(named("PA6", "Anycubic PA6-CF @Anycubic Kobra S1 Max 0.4 nozzle") == "PA6-CF");
+    CHECK(named("PLA", "PolyLite PLA") == "PLA");
+    CHECK(named("PCTG", "", "PETG") == "PETG");
+}
+
+TEST_CASE("A Bambu slot gets the closest preset", "[FilamentTracker]")
+{
+    const std::vector<AmsPreset> presets = {{"Bambu PLA Basic", "PLA"}, {"Bambu PA6-GF", "PA6-GF"}, {"Generic PLA Silk", "PLA"}, {"Generic PLA", "PLA"},
+                                            {"PolyLite PLA", "PLA"},    {"Generic PA", "PA"},      {"Generic PETG", "PETG"}};
+    const auto chosen = [&](const char* maker, const char* name, const char* type, const char* preset = "") {
+        FilamentMaterial material;
+        material.manufacturer = maker;
+        material.name         = name;
+        material.type         = type;
+        material.preset       = preset;
+        const int index       = choose_ams_preset(presets, material);
+        return index < 0 ? std::string() : presets[index].alias;
+    };
+    CHECK(chosen("Polymaker", "PolyLite PLA Teal", "PLA") == "PolyLite PLA");
+    CHECK(chosen("Bambu Lab", "PLA Basic Blue", "PLA") == "Bambu PLA Basic");
+    CHECK(chosen("eSUN", "Red", "PLA+") == "Generic PLA");
+    CHECK(chosen("Polymaker", "PA6 GF Fiberon", "PA6") == "Generic PA");
+    CHECK(chosen("Polymaker", "Fiberon", "PA6-GF") == "Bambu PA6-GF");
+    CHECK(chosen("eSUN", "Red", "PLA", "Generic PLA Silk") == "Generic PLA Silk");
+    // A preset of the other printer doesn't stand in the way.
+    CHECK(chosen("eSUN", "Black", "PETG", "Anycubic PETG") == "Generic PETG");
+    CHECK(chosen("eSUN", "Clear", "PCTG").empty());
 }

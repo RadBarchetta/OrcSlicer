@@ -40,6 +40,11 @@
   .meter { height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--orca-fg) 14%, transparent); overflow: hidden; }
   .meter i { display: block; height: 100%; background: var(--orca-accent); }
   .meter.low i { background: var(--warn); }
+  .changing { display: flex; gap: 8px; align-items: center; }
+  .spinner { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--orca-border); border-top-color: var(--orca-accent); animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(1turn); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+  .pick:disabled { opacity: .55; cursor: default; }
   .tag { font-size: 11px; border: 1px solid var(--orca-border); border-radius: 4px; padding: 0 5px; white-space: nowrap; }
   .notice { border: 1px solid var(--orca-border); border-left: 3px solid var(--orca-accent); border-radius: 4px; padding: 8px 12px; margin-bottom: 12px; }
   .notice.warn-box { border-left-color: var(--warn); }
@@ -124,6 +129,9 @@ const grams = value => {
 const material = spool => state.materials.find(entry => entry.id === spool?.material);
 const spoolById = id => state.spools.find(entry => entry.id === id);
 const title = entry => entry ? [entry.manufacturer, entry.name].filter(Boolean).join(' ') : 'Unknown material';
+// Spools of one material look the same, so they get a number once there are several.
+const numbered = spool => state.spools.filter(other => other.material === spool.material && (!other.archived || other.id === spool.id)).length > 1;
+const spoolTitle = spool => title(material(spool)) + (numbered(spool) ? ` #${spool.number}` : '');
 const share = spool => Math.max(0, Math.min(1, spool.remaining / spool.initial));
 const isLow = spool => spool.remaining < 100 || share(spool) < 0.1;
 const swatch = color => h('span', {class: color ? 'swatch' : 'swatch none', style: color ? 'background:' + color : null, 'aria-hidden': 'true'});
@@ -131,7 +139,7 @@ const meter = spool => h('div', {class: isLow(spool) ? 'meter low' : 'meter'}, h
 function place(id) {
   for (const [key, printer] of Object.entries(state.printers))
     for (const [slot, spool] of Object.entries(printer.spools))
-      if (spool === id) return {key, slot, text: printer.name + ', ' + slotLabel(printer, slot)};
+      if (spool === id) return {key, slot, text: printer.name + ', ' + slotLabel(printer, slot), current: printer.slots.some(entry => entry.id === slot)};
   return null;
 }
 const slotLabel = (printer, slot) => printer.slots.find(entry => entry.id === slot)?.label ?? 'slot ' + slot;
@@ -188,9 +196,12 @@ function materialDialog(entry, onsaved) {
     color: h('input', {type: 'color', value: m.color}), density: number(m.density), diameter: number(m.diameter),
     net_weight: number(m.net_weight), spool_weight: number(m.spool_weight || ''), price: number(m.price || ''),
     nozzle_temp: number(m.nozzle_temp || ''), bed_temp: number(m.bed_temp || ''),
-    preset: text(m.preset, {list: 'presets'}), notes: h('textarea', {value: m.notes ?? ''}),
+    preset: text(m.preset, {list: 'presets'}),
+    ace_type: h('select', {}, h('option', {value: ''}, 'Automatic'), state.ace_types.map(type => h('option', {value: type}, type))),
+    notes: h('textarea', {value: m.notes ?? ''}),
   };
   const numeric = ['density', 'diameter', 'net_weight', 'spool_weight', 'price', 'nozzle_temp', 'bed_temp'];
+  inputs.ace_type.value = m.ace_type ?? '';
   let densityEdited = Boolean(m.id);
   inputs.density.addEventListener('input', () => { densityEdited = true; });
   inputs.type.addEventListener('change', () => {
@@ -237,7 +248,8 @@ function materialDialog(entry, onsaved) {
       field('Density (g/cm³)', inputs.density), field('Diameter (mm)', inputs.diameter),
       field('Nozzle temperature (°C)', inputs.nozzle_temp), field('Bed temperature (°C)', inputs.bed_temp),
       field('Price of a new spool', inputs.price),
-      field('Filament preset', inputs.preset, {hint: 'Used when you sync filaments from the ACE.'}),
+      field('Filament preset', inputs.preset, {hint: 'Used when you sync filaments from the ACE, and for the slots of a Bambu printer.'}),
+      field('Material name on the ACE', inputs.ace_type, {hint: m.kobra_type && !m.ace_type ? `Automatic uses ${m.kobra_type}.` : 'Automatic picks the closest name that the Anycubic printer knows.'}),
       field('Notes', inputs.notes, {wide: true}))),
   {action: 'Save material', onsubmit: async () => {
     const fields = {command: 'save_material', id: m.id ?? 0};
@@ -267,7 +279,7 @@ function spoolDialog(spool) {
   const purchased = h('input', {type: 'date', value: s.purchased}), notes = h('textarea', {value: s.notes});
   const archived = h('input', {type: 'checkbox', checked: s.archived});
   if (isNew) select.addEventListener('change', () => { initial.value = left.value = full(); });
-  const dialog = openDialog(isNew ? 'Add spool' : `Edit spool #${s.id}`, h('div', {class: 'form'},
+  const dialog = openDialog(isNew ? 'Add spool' : `Edit ${spoolTitle(spool)}`, h('div', {class: 'form'},
     h('div', {class: 'wide'}, field('Material', select),
       isNew && h('button', {type: 'button', class: 'link small', onclick: () => {
         dialog.close();
@@ -300,7 +312,7 @@ function adjustDialog(spool) {
   };
   mode.addEventListener('change', update);
   update();
-  openDialog('Update amount', h('div', {}, h('p', {class: 'muted', style: 'margin-top:0'}, `#${spool.id} ${title(entry)}, ${grams(spool.remaining)} left now`),
+  openDialog('Update amount', h('div', {}, h('p', {class: 'muted', style: 'margin-top:0'}, `${spoolTitle(spool)}, ${grams(spool.remaining)} left now`),
     h('div', {class: 'form'}, field('What do you know?', mode, {wide: true,
       hint: entry?.spool_weight ? null : 'To weigh a spool, first enter the empty spool weight of its material.'}), h('div', {class: 'wide'}, label), noteField)),
   {action: 'Update amount', narrow: true, onsubmit: async () => {
@@ -326,19 +338,22 @@ function assignDialog(key, slot) {
   };
   const draw = () => list.replaceChildren(...state.spools
     .filter(spool => !spool.archived && matches(spool, search.value))
-    .sort((a, b) => rank(a) - rank(b) || a.id - b.id)
+    // Spools that can be chosen come first.
+    .sort((a, b) => Boolean(place(a.id)?.current && a.id !== current) - Boolean(place(b.id)?.current && b.id !== current) || rank(a) - rank(b) || a.id - b.id)
     .map(spool => {
       const where = place(spool.id);
-      return h('button', {type: 'button', class: 'pick', 'aria-pressed': String(chosen === spool.id), onclick: () => { chosen = spool.id; draw(); }},
-        swatch(material(spool)?.color), h('span', {class: 'grow'}, `#${spool.id} ${title(material(spool))}`,
-          where && where.slot + where.key !== slot + key ? h('div', {class: 'small muted'}, 'Now in ' + where.text) : null),
+      const elsewhere = where?.current && where.slot + where.key !== slot + key;
+      return h('button', {type: 'button', class: 'pick', disabled: elsewhere, title: elsewhere ? 'Remove it from its slot first' : null, 'aria-pressed': String(chosen === spool.id), onclick: () => { chosen = spool.id; draw(); }},
+        swatch(material(spool)?.color), h('span', {class: 'grow'}, spoolTitle(spool),
+          elsewhere && h('div', {class: 'small muted'}, h('span', {class: 'tag'}, 'In use'), ' ' + where.text)),
         h('span', {class: 'muted small'}, `${material(spool)?.type} · ${grams(spool.remaining)}`));
     }));
   search.addEventListener('input', draw);
   search.addEventListener('keydown', event => { if (event.key === 'Enter') event.preventDefault(); });
   draw();
   const tell = h('input', {type: 'checkbox', checked: true});
-  const canTell = key === state.kobra && slot !== '255:0';
+  // The Kobra has no use for its rack while an ACE is connected, and refuses to change it.
+  const canTell = !(slot === RACK && key === state.kobra && hasAce(printer));
   const dialog = openDialog(`Assign a spool to ${reported?.label ?? slot}`, h('div', {},
     state.spools.some(spool => !spool.archived) ? [search, list] :
       h('p', {}, 'You have no spools yet. ', h('button', {type: 'button', class: 'link', onclick: () => { dialog.close(); spoolDialog(); }}, 'Add a spool')),
@@ -353,7 +368,7 @@ function deleteDialog(heading, message, command) {
 function usageDialog(entry, index) {
   const line = entry.lines[index];
   const select = h('select', {}, h('option', {value: 0}, 'No spool'),
-    state.spools.map(spool => h('option', {value: spool.id}, `#${spool.id} ${title(material(spool))} (${grams(spool.remaining)} left)`)),
+    state.spools.map(spool => h('option', {value: spool.id}, `${spoolTitle(spool)} (${grams(spool.remaining)} left)`)),
     line.spool && !spoolById(line.spool) ? h('option', {value: line.spool}, line.spool_name + ' (deleted)') : null);
   select.value = line.spool;
   const amount = number(rounded(line.grams));
@@ -366,22 +381,30 @@ function usageDialog(entry, index) {
 // ---- views ----
 function matches(spool, words) {
   const entry = material(spool);
-  const haystack = [`#${spool.id}`, title(entry), entry?.type, spool.location, spool.lot, spool.notes].join(' ').toLowerCase();
+  const haystack = [spoolTitle(spool), entry?.type, spool.location, spool.lot, spool.notes].join(' ').toLowerCase();
   return words.toLowerCase().split(/\s+/).every(word => haystack.includes(word));
 }
+
+const RACK = '255:0';
+const hasAce = printer => printer.slots.some(slot => slot.id !== RACK);
 
 function slotCard(key, printer, slot) {
   const spool = spoolById(printer.spools[slot.id]);
   const entry = material(spool);
   const print = state.prints[key];
   const inUse = state.loaded[key] === slot.id;
+  const changing = state.changing[key]?.includes(slot.id);
   const notes = [];
-  if (spool) {
+  if (changing) {
+    notes.push(h('div', {class: 'small changing', role: 'status'}, h('i', {class: 'spinner'}), 'Changing the slot on the printer…'));
+  } else if (spool) {
     const other = slot.type && (key === state.kobra ? entry.kobra_type !== slot.type : baseType(entry.type) !== baseType(slot.type));
     if (other || (slot.type && slot.color && colorDistance(entry.color, slot.color) > 48))
       notes.push(h('div', {class: 'small warn'}, swatchText('The printer has ' + slot.type, slot.color)));
-    else if (!slot.type)
+    else if (!slot.type && !(slot.id === RACK && hasAce(printer)))
       notes.push(h('div', {class: 'small warn'}, 'The printer reports no filament here.'));
+  }
+  if (spool) {
     const planned = print?.plan.find(filament => filament.slot === slot.id);
     if (planned) {
       const used = print.lines.filter(line => line.slot === slot.id).reduce((sum, line) => sum + line.grams, 0);
@@ -393,8 +416,8 @@ function slotCard(key, printer, slot) {
   return h('div', {class: inUse ? 'slot in-use' : 'slot'},
     h('div', {class: 'bar small'}, h('span', {class: 'muted grow'}, slot.label), inUse && h('span', {class: 'tag'}, 'Loaded')),
     spool ? [
-      h('div', {class: 'bar', style: 'flex-wrap:nowrap'}, swatch(entry.color), h('span', {class: 'name'}, title(entry))),
-      h('div', {class: 'small muted'}, `#${spool.id} · ${entry.type}`),
+      h('div', {class: 'bar', style: 'flex-wrap:nowrap'}, swatch(entry.color), h('span', {class: 'name'}, spoolTitle(spool))),
+      h('div', {class: 'small muted'}, entry.type),
       meter(spool),
       h('div', {class: isLow(spool) ? 'small warn' : 'small'}, `${grams(spool.remaining)} left`, isLow(spool) && ', running low'),
       ...notes,
@@ -403,6 +426,7 @@ function slotCard(key, printer, slot) {
     ] : [
       h('div', {class: 'bar', style: 'flex-wrap:nowrap'}, swatch(slot.color), h('span', {}, slot.type || 'Empty')),
       h('div', {class: 'small muted'}, slot.type ? 'No spool assigned, so its usage is not subtracted.' : 'No spool assigned.'),
+      ...notes,
       h('div', {class: 'actions'}, h('button', {class: 'link small', onclick: change}, 'Assign spool')),
     ]);
 }
@@ -450,15 +474,15 @@ function spoolsSection() {
       h('tbody', {}, shown.map(spool => {
         const entry = material(spool), where = place(spool.id);
         return h('tr', {},
-          h('td', {}, h('div', {class: 'cell'}, swatch(entry?.color), h('div', {}, title(entry), h('div', {class: 'small muted'}, `#${spool.id}`, spool.lot && ` · Lot ${spool.lot}`, spool.archived && ' · Archived')))),
+          h('td', {}, h('div', {class: 'cell'}, swatch(entry?.color), h('div', {}, spoolTitle(spool), h('div', {class: 'small muted'}, [spool.lot && `Lot ${spool.lot}`, spool.archived && 'Archived'].filter(Boolean).join(' · '))))),
           h('td', {}, entry?.type),
           h('td', {class: 'left'}, h('div', {class: isLow(spool) ? 'warn' : null}, `${grams(spool.remaining)} of ${grams(spool.initial)}`), meter(spool)),
-          h('td', {}, where ? where.text : spool.location || h('span', {class: 'muted'}, '—')),
+          h('td', {}, where ? [h('span', {class: 'tag'}, 'In use'), ' ' + where.text] : spool.location || h('span', {class: 'muted'}, '—')),
           h('td', {class: 'actions'},
             h('button', {class: 'link', onclick: () => adjustDialog(spool)}, 'Update amount'),
             h('button', {class: 'link', onclick: () => spoolDialog(spool)}, 'Edit'),
-            h('button', {class: 'link danger', 'aria-label': `Delete spool #${spool.id}`, onclick: () => deleteDialog(`Delete spool #${spool.id}?`,
-              `${title(entry)} with ${grams(spool.remaining)} left will be removed. This can't be undone. To keep a finished spool on record, archive it from Edit instead.`,
+            h('button', {class: 'link danger', 'aria-label': `Delete ${spoolTitle(spool)}`, onclick: () => deleteDialog('Delete spool?',
+              `${spoolTitle(spool)} with ${grams(spool.remaining)} left will be removed. This can't be undone. To keep a finished spool on record, archive it from Edit instead.`,
               {command: 'delete_spool', id: spool.id})}, 'Delete')));
       })))) : h('div', {class: 'empty'}, h('p', {class: 'muted'}, 'No spool matches.'),
         h('button', {class: 'quiet', onclick: () => { query = typeFilter = ''; render(); }}, 'Clear filters')));
@@ -500,7 +524,7 @@ function historyView() {
           h('td', {}, index ? '' : new Date(entry.time * 1000).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})),
           h('td', {}, index ? '' : [entry.file || (entry.result === 'manual' ? 'Manual entry' : 'Unnamed print'), h('div', {class: 'small muted'}, [printer?.name, results[entry.result]].filter(Boolean).join(' · '),
             entry.estimated && h('span', {class: 'warn', title: 'Orc Slicer did not see the end of this print, so the amount is an estimate.'}, ' · Estimated'))]),
-          h('td', {}, line.spool ? h('div', {class: 'cell'}, swatch(material(spool)?.color), line.spool_name) : h('span', {class: 'warn'}, `No spool (${printer && line.slot ? slotLabel(printer, line.slot) : 'unknown slot'})`)),
+          h('td', {}, line.spool ? h('div', {class: 'cell'}, swatch(material(spool)?.color), spool ? spoolTitle(spool) : line.spool_name) : h('span', {class: 'warn'}, `No spool (${printer && line.slot ? slotLabel(printer, line.slot) : 'unknown slot'})`)),
           h('td', {class: 'num'}, grams(line.grams)),
           h('td', {class: 'actions'}, h('button', {class: 'link', onclick: () => usageDialog(entry, index)}, line.spool ? 'Correct' : 'Choose spool')));
       }))))));

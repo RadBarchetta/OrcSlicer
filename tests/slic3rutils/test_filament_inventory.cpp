@@ -261,6 +261,7 @@ TEST_CASE("A spool is in one slot at a time", "[FilamentInventory]")
     const int spool = supply.add_spool("0:0");
     REQUIRE(supply.inventory.material_in_slot(KOBRA, "0:0"));
     CHECK(supply.inventory.material_in_slot(KOBRA, "0:0")->manufacturer == "Polymaker");
+    supply.run({{"command", "assign"}, {"printer", KOBRA}, {"slot", "0:0"}, {"spool", 0}});
     supply.run({{"command", "assign"}, {"printer", KOBRA}, {"slot", "0:1"}, {"spool", spool}});
     CHECK_FALSE(supply.inventory.material_in_slot(KOBRA, "0:0"));
     CHECK(supply.inventory.material_in_slot(KOBRA, "0:1"));
@@ -281,6 +282,58 @@ TEST_CASE("Weighing a spool subtracts the empty spool", "[FilamentInventory]")
     CHECK_THAT(supply.remaining(spool), WithinAbs(400, 1e-6));
     CHECK(supply.inventory.apply({{"command", "set_remaining"}, {"spool", spool}, {"gross", 100}}, 0) != "");
     CHECK_THAT(supply.remaining(spool), WithinAbs(400, 1e-6));
+}
+
+TEST_CASE("A spool in use can't be assigned to a second slot", "[FilamentInventory]")
+{
+    Supply    supply;
+    const int spool  = supply.add_spool("0:0");
+    const json second = {{"command", "assign"}, {"printer", KOBRA}, {"slot", "0:1"}, {"spool", spool}};
+    CHECK(supply.inventory.apply(second, 0).find("in use") != std::string::npos);
+    CHECK(supply.inventory.material_in_slot(KOBRA, "0:0"));
+    CHECK_FALSE(supply.inventory.material_in_slot(KOBRA, "0:1"));
+
+    // Assigning it to its own slot again changes nothing.
+    supply.run({{"command", "assign"}, {"printer", KOBRA}, {"slot", "0:0"}, {"spool", spool}});
+    supply.run({{"command", "assign"}, {"printer", KOBRA}, {"slot", "0:0"}, {"spool", 0}});
+    supply.run(second);
+    CHECK(supply.inventory.material_in_slot(KOBRA, "0:1"));
+
+    // A slot that the printer no longer has can't be cleared, so it must not hold the spool back.
+    supply.inventory.set_printer_slots(KOBRA, "Kobra S1 Max", {{"255:0", "Rack", "", ""}});
+    supply.run({{"command", "assign"}, {"printer", KOBRA}, {"slot", "255:0"}, {"spool", spool}});
+    CHECK(supply.inventory.printer(KOBRA)->spools.size() == 1);
+}
+
+TEST_CASE("Spools are numbered for each material", "[FilamentInventory]")
+{
+    Supply     supply;
+    const auto number = [&](int id) {
+        const json state = supply.inventory.state();
+        for (const json& spool : state["spools"])
+            if (spool["id"] == id)
+                return spool["number"].get<int>();
+        return 0;
+    };
+    const int first = supply.add_spool(), second = supply.add_spool(), third = supply.add_spool();
+    CHECK(number(first) == 1);
+    CHECK(number(second) == 2);
+    CHECK(number(third) == 3);
+    supply.run({{"command", "delete_spool"}, {"id", second}});
+    CHECK(number(third) == 3); // It may be written on the spool
+    CHECK(number(supply.add_spool()) == 2);
+
+    supply.run({{"command", "save_material"}, {"name", "Other"}, {"type", "PETG"}, {"color", "#000000"}});
+    const int other = supply.inventory.state()["materials"].back()["id"];
+    supply.run({{"command", "save_spool"}, {"material", other}, {"initial", 1000}, {"remaining", 1000}});
+    const int alone = supply.inventory.state()["spools"].back()["id"];
+    CHECK(number(alone) == 1);
+
+    // The history names the number only where it tells spools apart.
+    supply.run({{"command", "record_usage"}, {"spool", alone}, {"grams", 1}});
+    CHECK(supply.inventory.state()["history"][0]["lines"][0]["spool_name"] == "Other");
+    supply.run({{"command", "record_usage"}, {"spool", third}, {"grams", 1}});
+    CHECK(supply.inventory.state()["history"][0]["lines"][0]["spool_name"] == "Polymaker PolyLite #3");
 }
 
 TEST_CASE("Invalid edits of the filament supply are refused", "[FilamentInventory]")

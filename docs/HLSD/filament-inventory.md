@@ -8,7 +8,7 @@ Bambu printers from the same list of spools.
 
 Printers know little about a spool. An ACE stores a color and a material name, nothing else. The inventory
 therefore belongs to Orc Slicer and is never sent to a printer. Only the color and the material of an assigned
-spool are written to an ACE slot, and only when the user leaves that option checked.
+spool are written to its slot, and only when the user leaves that option checked.
 
 ## Parts
 
@@ -25,7 +25,27 @@ window changed it. A file that can't be read is copied aside before a new one is
 
 A slot is `<unit>:<slot>`, and the external spool holder is `255:0`, as on Bambu printers. A Bambu printer is
 `device:<id>`. The Kobra is always `kobra`: the plugin serves one Kobra at a time and identifies it differently over
-the LAN and the cloud, and one key keeps the spools assigned when the connection changes. Two Kobras would share it.
+the LAN and the cloud, and one key keeps the spools assigned when the connection changes. Two Kobras would share it. The Kobra calls its external
+holder the rack. It is always listed, because its spool can be tracked while an ACE is connected.
+
+A spool is in one slot at a time. Assigning a spool that is in use is refused until it is removed from its slot, except
+when its printer no longer has that slot, since the user could not clear it. Spools of one material are told apart by a
+number, which stays with the spool because it may be written on it. It is shown only when a material has several spools.
+
+## Changing a slot on the printer
+
+A printer accepts only names from its own list, so the inventory translates a material:
+
+- The Kobra knows the names that Anycubic Slicer Next offers. A material uses the name chosen for it, else the name in
+  its Anycubic preset, else its own type or the closest basic one. PA6-GF becomes PA. When nothing fits, the slot is not
+  changed and the user is told why. The rack can only be changed while no ACE is connected.
+- A Bambu slot takes a filament preset of that printer: the one chosen for the material, else one that names the product,
+  else the generic preset of its type. A spool with a Bambu RFID tag sets its slot itself and can't be changed.
+
+Neither printer confirms a change directly. The Kobra never answers the request, and shows the new filament in a later
+report. A change therefore counts as done when the printer reports it, and as failed when that takes too long. The slot
+is marked as changing until then, on the Filament page and on the Device page, whichever of them started the change. The
+plugin announces its changes to both with `orc_slot` messages. The assignment itself does not depend on the outcome.
 
 ## Counting usage
 

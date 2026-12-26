@@ -142,6 +142,24 @@ class TestAnycubicCloud(TestCase):
         self.scope["dispatch"](page, {"printer_id": 7, **message})
         return page.post_message.call_args.args[0], sent
 
+    def test_cloud_slot_change_ends_when_the_printer_shows_it(self):
+        box = {"id": 0, "slots": [{"index": 1, "type": "PLA Silk", "color": [1, 2, 3]}]}
+        shown = {"id": 0, "status": 1, "slots": [{"index": 1, "type": "PLA", "color": [1, 2, 3]}]}
+        changed = {**shown, "slots": box["slots"]}
+        self.api["_http_json"] = Mock(return_value={"code": 1})
+        self.api["_print_in_progress"] = Mock(return_value=False)
+        change = self.scope["slot_change"]({"operation": "set_spool", "box": 0, "slot": 1, "material": "PLA Silk", "color": [1, 2, 3]})
+        self.scope.update(read_details=Mock(return_value={}), motion_idle=Mock(return_value=True),
+                          time=SimpleNamespace(monotonic=self.scope["time"].monotonic, sleep=Mock()))
+
+        def result(*reports):
+            self.scope["read_live_boxes"] = Mock(side_effect=reports)
+            return self.scope["operate_ace"](self.state, self.state.printer, "token", 1211, box, change)
+
+        self.assertEqual(result([shown], [shown], None, [changed]), "ace_slot_set")
+        self.scope["SLOT_CHANGE_TIMEOUT"] = -1
+        self.assertEqual(result([shown]), "ace_requested")
+
     def test_print_speed_goes_to_the_active_job(self):
         self.api["get_projects"] = Mock(return_value=[{"id": 5, "printer_id": 7, "print_status": 1}])
         result, sent = self.order(lambda body: ("print", {"settings": body["data"]["settings"]}),

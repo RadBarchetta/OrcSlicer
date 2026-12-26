@@ -91,7 +91,7 @@ const json& object_or_empty(const json& object, const char* key)
 json to_json(const FilamentMaterial& m)
 {
     return {{"id", m.id}, {"manufacturer", m.manufacturer}, {"name", m.name}, {"type", m.type}, {"color", m.color},
-            {"preset", m.preset}, {"notes", m.notes}, {"diameter", m.diameter}, {"density", m.density},
+            {"preset", m.preset}, {"ace_type", m.ace_type}, {"notes", m.notes}, {"diameter", m.diameter}, {"density", m.density},
             {"net_weight", m.net_weight}, {"spool_weight", m.spool_weight}, {"price", m.price},
             {"nozzle_temp", m.nozzle_temp}, {"bed_temp", m.bed_temp}};
 }
@@ -105,6 +105,7 @@ FilamentMaterial material_from(const json& j)
     m.type         = trimmed(j, "type");
     m.color        = value_or(j, "color", m.color);
     m.preset       = value_or(j, "preset", m.preset);
+    m.ace_type     = trimmed(j, "ace_type");
     m.notes        = value_or(j, "notes", m.notes);
     m.diameter     = value_or(j, "diameter", m.diameter);
     m.density      = value_or(j, "density", m.density);
@@ -118,7 +119,7 @@ FilamentMaterial material_from(const json& j)
 
 json to_json(const FilamentSpool& s)
 {
-    return {{"id", s.id}, {"material", s.material_id}, {"initial", s.initial}, {"remaining", s.remaining},
+    return {{"id", s.id}, {"material", s.material_id}, {"number", s.number}, {"initial", s.initial}, {"remaining", s.remaining},
             {"location", s.location}, {"lot", s.lot}, {"purchased", s.purchased}, {"notes", s.notes}, {"archived", s.archived}};
 }
 
@@ -246,8 +247,12 @@ void FilamentInventory::parse(const json& data)
     }
     for (const json& j : array_or_empty(data, "spools")) {
         m_spools.push_back(spool_from(j));
+        m_spools.back().number = value_or(j, "number", 0);
         m_next_id = std::max(m_next_id, m_spools.back().id + 1);
     }
+    for (FilamentSpool& spool : m_spools)
+        if (spool.number < 1)
+            spool.number = free_number(spool.material_id);
     for (const auto& [key, j] : object_or_empty(data, "printers").items()) {
         InventoryPrinter printer;
         printer.name = value_or<std::string>(j, "name", key);
@@ -335,6 +340,15 @@ FilamentSpool* FilamentInventory::find_spool(int id)
     return it == m_spools.end() ? nullptr : &*it;
 }
 
+int FilamentInventory::free_number(int material_id) const
+{
+    int number = 1;
+    while (std::any_of(m_spools.begin(), m_spools.end(),
+                       [&](const auto& spool) { return spool.material_id == material_id && spool.number == number; }))
+        ++number;
+    return number;
+}
+
 std::string FilamentInventory::spool_name(int id) const
 {
     for (const FilamentSpool& spool : m_spools)
@@ -342,7 +356,11 @@ std::string FilamentInventory::spool_name(int id) const
             for (const FilamentMaterial& material : m_materials)
                 if (material.id == spool.material_id) {
                     const std::string gap = material.manufacturer.empty() || material.name.empty() ? "" : " ";
-                    return "#" + std::to_string(id) + " " + material.manufacturer + gap + material.name;
+                    // The number only matters next to other spools of the same material.
+                    const bool several = std::count_if(m_spools.begin(), m_spools.end(), [&](const auto& other) {
+                                             return other.material_id == material.id && (!other.archived || other.id == id);
+                                         }) > 1;
+                    return material.manufacturer + gap + material.name + (several ? " #" + std::to_string(spool.number) : "");
                 }
     return {};
 }
@@ -361,10 +379,20 @@ const FilamentMaterial* FilamentInventory::material_in_slot(const std::string& p
     const int id = spool_in_slot(printer, slot);
     for (const FilamentSpool& spool : m_spools)
         if (id != 0 && spool.id == id)
-            for (const FilamentMaterial& material : m_materials)
-                if (material.id == spool.material_id)
-                    return &material;
+            return material(spool.material_id);
     return nullptr;
+}
+
+const FilamentMaterial* FilamentInventory::material(int id) const
+{
+    const auto it = std::find_if(m_materials.begin(), m_materials.end(), [id](const auto& candidate) { return candidate.id == id; });
+    return it == m_materials.end() ? nullptr : &*it;
+}
+
+const InventoryPrinter* FilamentInventory::printer(const std::string& key) const
+{
+    const auto it = m_printers.find(key);
+    return it == m_printers.end() ? nullptr : &it->second;
 }
 
 void FilamentInventory::unassign(int spool_id)
@@ -466,6 +494,8 @@ std::string FilamentInventory::save_spools(const json& fields)
     if (!in_range(spool.remaining, existing ? std::min(0., existing->remaining) : 0, MAX_WEIGHT))
         return "Enter how many grams of filament are left.";
     if (existing) {
+        if (spool.material_id != existing->material_id)
+            spool.number = free_number(spool.material_id);
         *existing = spool;
         if (spool.archived)
             unassign(spool.id);
@@ -475,7 +505,8 @@ std::string FilamentInventory::save_spools(const json& fields)
     if (count < 1 || count > 100)
         return "Add between 1 and 100 spools at a time.";
     for (int i = 0; i < count; ++i) {
-        spool.id = m_next_id++;
+        spool.id     = m_next_id++;
+        spool.number = free_number(spool.material_id);
         m_spools.push_back(spool);
     }
     return {};
@@ -516,7 +547,13 @@ std::string FilamentInventory::assign(const json& command)
     FilamentSpool* spool = find_spool(id);
     if (!spool || spool->archived)
         return "This spool is no longer available.";
-    unassign(id); // A spool is in one place
+    for (const auto& [other_key, other] : m_printers)
+        for (const PrinterSlot& place : other.slots) {
+            const auto used = other.spools.find(place.id);
+            if (used != other.spools.end() && used->second == id && (other_key != key || place.id != slot))
+                return "This spool is in use in " + other.name + ", " + place.label + ". Remove it there first.";
+        }
+    unassign(id); // It can still be in a slot that its printer no longer has
     printer->second.spools[slot] = id;
 
     // Usage of the running print from before the spool was chosen belongs to it.

@@ -1,6 +1,7 @@
 from contextlib import redirect_stderr
 from io import BytesIO, StringIO
 from pathlib import Path
+import time
 from unittest import TestCase, main
 from unittest.mock import Mock
 
@@ -455,6 +456,75 @@ class TestKobraLan(TestCase):
             self.assertEqual(poll(1103, elapsed=6), (6, None, None, None))
             self.assertEqual(poll(1106, activity="Heating"), (None, None, None, None))
             self.assertEqual(poll(1109, name="next.gcode"), (None, None, None, None))
+
+    def test_slot_change_ends_when_the_printer_shows_it(self):
+        from unittest.mock import patch
+
+        class Printer(scope["KobraLan"]):
+            sent, refusal, delay = None, None, 0
+
+            def publish(self, kind, action, data):
+                self.sent = [*(self.sent or []), (kind, action, data)]
+                if action == "setInfo" and self.refusal:
+                    self.enqueue({"type": kind, "action": action, "code": self.refusal, "msgid": "1"})
+                elif action == "getInfo" and self.shows and not self.refusal:
+                    # The change itself is never answered, as on the Kobra S1 Max.
+                    self.enqueue({"type": kind, "action": action, "code": 200, "data": {"multi_color_box": [self.box(self.shows)]}})
+                elif kind == "extfilbox" and action == "query":
+                    self.enqueue({"type": kind, "action": "reportInfo", "code": 200, "data": {"type": "PLA Silk", "color": [1, 2, 3]}})
+                return "1"
+
+            @staticmethod
+            def box(material):
+                return {"id": 0, "status": 1, "slots": [{"index": index, "type": material if index == 2 else "PLA",
+                                                         "color": [1, 2, 3]} for index in range(4)]}
+
+        def printer(**options):
+            result = Printer("192.168.4.23")
+            result.discovery, result.shows = {}, "PA6-CF"
+            result.reports = {"info": {"state": "free"}, "multiColorBox": {"multi_color_box": [Printer.box("PLA")]}}
+            for name, value in options.items():
+                setattr(result, name, value)
+            return result
+
+        request = {"operation": "set_spool", "box": 0, "slot": 2, "material": "PA6-CF", "color": [1, 2, 3]}
+        with patch.dict(scope, {"api": self.job_api()}):
+            kobra = printer()
+            started = time.monotonic()
+            self.assertIs(kobra.material_action(request), True)
+            self.assertLess(time.monotonic() - started, 0.5)
+            self.assertEqual(kobra.sent[0], ("multiColorBox", "setInfo", {"multi_color_box": [
+                {"id": 0, "slots": [{"index": 2, "color": [1, 2, 3], "type": "PA6-CF"}]}]}))
+            self.assertEqual(kobra.snapshot()["material_boxes"][0]["slots"][2]["material"], "PA6-CF")
+
+            with self.assertRaisesRegex(ValueError, "refused PA6-CF"):
+                printer(refusal=10111).material_action(request)
+            with patch.dict(scope, {"SLOT_CHANGE_TIMEOUT": 0.05}):
+                self.assertIs(printer(shows="PLA").material_action(request), False)
+
+            rack = {"operation": "rack_save", "material": "PLA Silk", "color": [1, 2, 3]}
+            with self.assertRaisesRegex(ValueError, "no ACE"):
+                printer().material_action(rack)
+            alone = printer(reports={"info": {"state": "free"}, "multiColorBox": {"multi_color_box": []}})
+            self.assertIs(alone.material_action(rack), True)
+            self.assertEqual(alone.sent[0], ("extfilbox", "setInfo", {"type": "PLA Silk", "color": [1, 2, 3]}))
+            self.assertEqual(alone.snapshot()["rack"]["type"], "PLA Silk")
+
+    def test_sliced_types_match_the_names_of_the_ace(self):
+        same = scope["same_material"]
+        for sliced, slot in (("PLA", "PLA"), ("PLA", "PLA Silk"), ("PLA", "PLA+"), ("TPU", "TPU for ACE"), ("PA6-GF", "PA"),
+                             ("PA6-CF", "PA6-CF")):
+            self.assertTrue(same(sliced, slot), (sliced, slot))
+        for sliced, slot in (("PLA", "PLA-CF"), ("PETG", "PLA"), ("PA6-CF", "PA"), ("PA", "PA6-CF"), ("PET-CF", "PETG"),
+                             ("PLA", ""), (None, None)):
+            self.assertFalse(same(sliced, slot), (sliced, slot))
+
+        mapping = scope["lan_print_mapping"]
+        gcode = b'; paint_info = [{"paint_index": 0, "paint_color": [1, 2, 3], "material_type": "PLA"}]\n'
+        slots = [{"index": 0, "material": "PLA Silk", "color": [1, 2, 3]}, {"index": 1, "material": "PLA", "color": [1, 2, 3]}]
+        # The same name is a better match than a variant.
+        self.assertEqual(mapping(gcode, [{"index": 0, "slots": slots}])["ams_box_mapping"][0]["ams_index"], 1)
+        self.assertEqual(mapping(gcode, [{"index": 0, "slots": slots[:1]}])["ams_box_mapping"][0]["ams_index"], 0)
 
     def test_color_change_report_does_not_empty_the_other_slots(self):
         printer = scope["KobraLan"]("192.168.4.23")
