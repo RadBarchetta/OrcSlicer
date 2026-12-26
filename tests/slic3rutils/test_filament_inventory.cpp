@@ -286,11 +286,12 @@ TEST_CASE("Weighing a spool subtracts the empty spool", "[FilamentInventory]")
 TEST_CASE("Invalid edits of the filament supply are refused", "[FilamentInventory]")
 {
     Supply     supply;
-    const int  spool   = supply.add_spool();
+    const int  spool    = supply.add_spool();
+    const int  material = supply.material; // The generator copies what it uses, and a Supply can't be copied.
     const json before  = supply.inventory.state();
     const json command = GENERATE_COPY(json({{"command", "save_material"}, {"type", "PLA"}}),
                                        json({{"command", "save_material"}, {"name", "x"}, {"type", "PLA"}, {"color", "red"}}),
-                                       json({{"command", "delete_material"}, {"id", supply.material}}),
+                                       json({{"command", "delete_material"}, {"id", material}}),
                                        json({{"command", "save_spool"}, {"material", 999}}),
                                        json({{"command", "save_spool"}, {"id", spool}, {"remaining", -1}}),
                                        json({{"command", "assign"}, {"printer", "other"}, {"slot", "0:0"}, {"spool", spool}}),
