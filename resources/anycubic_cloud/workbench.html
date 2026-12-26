@@ -1296,7 +1296,7 @@
                      (slot?.material === change.material && String(slot.color) === String(change.color))))
         entry.changing.delete(index);
       const changing = entry.changing.has(index);
-      label.textContent = changing ? 'Changing to ' + change.material + '…' : slot?.material || 'Empty';
+      label.textContent = changing ? 'Setting ' + change.material + '…' : slot?.material || 'Empty';
       const button = image.parentElement;
       button.setAttribute('aria-busy', String(changing));
       const loaded = !box.rack && box.loaded_slot === index;
