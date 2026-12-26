@@ -1,0 +1,182 @@
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+namespace Slic3r {
+
+// A filament product, such as "Polymaker PolyLite PLA, Teal". Several spools can share one.
+struct FilamentMaterial
+{
+    int         id = 0;
+    std::string manufacturer;
+    std::string name;
+    std::string type  = "PLA";
+    std::string color = "#808080"; // #RRGGBB
+    std::string preset;            // Filament preset to slice with, may be empty
+    std::string notes;
+    double      diameter     = 1.75; // mm
+    double      density      = 1.24; // g/cm3
+    double      net_weight   = 1000; // g of filament on a new spool
+    double      spool_weight = 0;    // g of the empty spool, 0 when unknown
+    double      price        = 0;    // for a new spool
+    int         nozzle_temp  = 0;    // °C recommended by the manufacturer, 0 when unknown
+    int         bed_temp     = 0;
+};
+
+struct FilamentSpool
+{
+    int         id          = 0;
+    int         material_id = 0;
+    double      initial     = 1000; // g
+    // g. Goes below zero when more was charged than the spool was thought to hold, so that a refund is exact.
+    double      remaining = 1000;
+    std::string location;
+    std::string lot;
+    std::string purchased; // YYYY-MM-DD
+    std::string notes;
+    bool        archived = false;
+};
+
+// A slot as the printer reports it. Printers that know only a material and a color report just those.
+struct PrinterSlot
+{
+    std::string id;    // "<unit>:<slot>", such as "0:2"
+    std::string label; // "ACE 1, slot 3"
+    std::string type;  // Empty when the printer reports no filament
+    std::string color; // #RRGGBB or empty
+};
+
+struct InventoryPrinter
+{
+    std::string                name;
+    std::vector<PrinterSlot>   slots;
+    std::map<std::string, int> spools; // Slot id -> spool id
+};
+
+// Filament a print takes from one slot, according to the slicer.
+struct PlannedFilament
+{
+    std::string slot;
+    double      grams = 0;
+};
+
+// Filament charged to one spool. A spool of 0 is usage that no spool has been charged for.
+struct UsageLine
+{
+    std::string slot;
+    int         spool_id = 0;
+    std::string spool_name; // Kept for the history after the spool is deleted
+    double      grams = 0;
+};
+
+struct UsageEntry
+{
+    int                    id = 0;
+    std::int64_t           time = 0;
+    std::string            printer; // Empty for usage entered by hand
+    std::string            file;
+    std::string            result;  // "finished", "stopped" or "manual"
+    bool                   estimated = false; // The end of the print was not seen
+    std::vector<UsageLine> lines;
+};
+
+// A print whose filament is being subtracted.
+struct TrackedPrint
+{
+    std::string                  file;
+    std::string                  key; // What the printer calls the job, once seen
+    std::int64_t                 started   = 0;
+    std::int64_t                 last_seen = 0; // 0 until the printer reports the job
+    double                       fraction  = 0; // Highest progress reported, 0 to 1
+    double                       counted = 0; // What the counter in PrintReport showed when last charged, without a plan
+    std::vector<PlannedFilament> plan;  // Empty for a print that was not sent from here
+    std::vector<UsageLine>       lines; // What has been charged so far
+};
+
+// One status report of a printer.
+struct PrintReport
+{
+    bool        active = false;
+    std::string key;          // "<source>:<name>", changes when another job runs. Empty when unknown.
+    std::string file;
+    double      fraction    = -1; // 0 to 1, negative when unknown
+    // For a print that was not sent from here: the filament used so far, by length or by weight. Negative when unknown.
+    double      filament_mm = -1;
+    double      filament_g  = -1;
+    std::string loaded_slot;      // Slot that feeds the nozzle, when known
+    bool        finished = false; // The printer says that the job completed
+};
+
+// The user's filament supply: materials, spools, the spool in each printer slot, and what prints used.
+//
+// The printer never sees any of this. An Anycubic ACE stores just a material and a color per slot, so the
+// manufacturer and the rest live here, keyed by printer and slot. Has no GUI dependency, and is not thread-safe:
+// the app uses it from the main thread.
+class FilamentInventory
+{
+public:
+    explicit FilamentInventory(std::string path);
+
+    // The whole inventory for the Filament page.
+    nlohmann::json state() const;
+
+    // Carries out one command of the Filament page. Returns an empty string, or an untranslated reason for refusing.
+    std::string apply(const nlohmann::json& command, std::int64_t now);
+
+    // What a printer reports about its slots. Returns whether anything changed.
+    bool set_printer_slots(const std::string& printer, const std::string& name, std::vector<PrinterSlot> slots);
+
+    void start_print(const std::string& printer, const std::string& file, std::vector<PlannedFilament> plan, std::int64_t now);
+    // Returns whether anything changed.
+    bool report_print(const std::string& printer, const PrintReport& report, std::int64_t now);
+    bool has_active_print(const std::string& printer) const { return m_prints.count(printer) != 0; }
+
+    // The spool in a slot and its material, or null.
+    const FilamentMaterial* material_in_slot(const std::string& printer, const std::string& slot) const;
+
+    // Picks up changes that another window wrote to the file. Returns whether there were any.
+    bool reload_if_changed();
+
+private:
+    void load();
+    void save();
+    void parse(const nlohmann::json& data);
+    nlohmann::json data() const;
+
+    std::string save_material(const nlohmann::json& fields);
+    std::string save_spools(const nlohmann::json& fields);
+    std::string set_remaining(const nlohmann::json& command);
+    std::string assign(const nlohmann::json& command);
+    std::string record_usage(const nlohmann::json& command, std::int64_t now);
+    std::string edit_usage(const nlohmann::json& command);
+    void        unassign(int spool_id);
+
+    FilamentMaterial* find_material(int id);
+    FilamentSpool*    find_spool(int id);
+    std::string       spool_name(int id) const;
+    int               spool_in_slot(const std::string& printer, const std::string& slot) const;
+
+    void charge(const std::string& printer, TrackedPrint& print, const std::string& slot, double grams);
+    // Charges what the plan says is used by now. Skips amounts too small to be worth a save, unless `all`.
+    bool charge_plan(const std::string& printer, TrackedPrint& print, bool all = false);
+    void finish_print(const std::string& printer, bool completed, bool estimated, std::int64_t now);
+    void add_history(UsageEntry entry);
+
+    std::string                             m_path;
+    std::string                             m_file_error; // Shown on the page until a save succeeds
+    std::pair<std::int64_t, std::uint64_t>  m_file_stamp{0, 0}; // Time and size of the file as last read or written
+    int                                     m_next_id = 1;
+    std::vector<FilamentMaterial>           m_materials;
+    std::vector<FilamentSpool>              m_spools;
+    std::map<std::string, InventoryPrinter> m_printers;
+    std::map<std::string, TrackedPrint>     m_prints; // By printer
+    std::vector<UsageEntry>                 m_history; // Newest first
+};
+
+} // namespace Slic3r

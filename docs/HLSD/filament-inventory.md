@@ -1,0 +1,52 @@
+# Filament inventory — High Level Design
+
+## Purpose and scope
+
+The **Filament** tab keeps the user's filament supply: the materials they buy, the spools they own, which spool
+sits in which printer slot, and what each print used. It subtracts the usage of the Anycubic Kobra S1 Max and of
+Bambu printers from the same list of spools.
+
+Printers know little about a spool. An ACE stores a color and a material name, nothing else. The inventory
+therefore belongs to Orc Slicer and is never sent to a printer. Only the color and the material of an assigned
+spool are written to an ACE slot, and only when the user leaves that option checked.
+
+## Parts
+
+- `Utils/FilamentInventory` holds the data and all rules about it. It has no GUI dependency.
+- `GUI/FilamentTracker`, owned by the main window, translates printer reports into calls to the inventory and
+  serves the page. It runs whether or not the tab was opened.
+- `GUI/FilamentPanel` with `resources/web/filament/index.html` is the page. It sends commands and draws the state.
+- `Utils/FilamentCatalog` searches the Open Filament Database, which fills in the form of a new material.
+
+The data is in `filament_inventory.json` in the data folder. It is written atomically, and read again when another
+window changed it. A file that can't be read is copied aside before a new one is started.
+
+## Slots and printers
+
+A slot is `<unit>:<slot>`, and the external spool holder is `255:0`, as on Bambu printers. A Bambu printer is
+`device:<id>`. The Kobra is always `kobra`: the plugin serves one Kobra at a time and identifies it differently over
+the LAN and the cloud, and one key keeps the spools assigned when the connection changes. Two Kobras would share it.
+
+## Counting usage
+
+A print sent from Orc Slicer has a plan: the grams per filament from the slicer, with the slot of each filament. A
+spool is charged its plan times the progress of the print, so a stopped print costs only what it used. Progress never
+moves a charge backwards. When a spool is changed during a print, each spool pays for its own part.
+
+A print started elsewhere has no plan. The Kobra reports a filament length, and Bambu Cloud the weight of the whole
+print. Both are charged to the slot that is loaded at that time, so a multicolor print is approximate. A Bambu printer
+in LAN mode reports neither, and the user enters the usage by hand.
+
+Orc Slicer only counts while it is running. When a print ends unseen, the rest is estimated from its pace and marked
+as an estimate. Usage of a slot without a spool stays in the history, where the user can choose the spool later. Every
+history line can be corrected, and a spool can be set to a weighed amount.
+
+## Filament sync
+
+When the filaments of the ACE are synced to the project, the preset of the assigned spool is preferred over the
+generic preset for its material, provided the printer still reports the same material.
+
+## Material search
+
+The Open Filament Database needs no account and is downloaded as one file, kept for seven days. 3D Filament Profiles
+requires an account and limits lookups, so the page only links to it.

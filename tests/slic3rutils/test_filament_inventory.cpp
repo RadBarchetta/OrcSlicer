@@ -1,0 +1,345 @@
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+
+#include <cstdint>
+#include <string>
+
+#include <boost/filesystem/operations.hpp>
+#include <boost/nowide/fstream.hpp>
+#include <nlohmann/json.hpp>
+
+#include "slic3r/Utils/FilamentCatalog.hpp"
+#include "slic3r/Utils/FilamentInventory.hpp"
+#include "test_utils.hpp"
+
+using namespace Slic3r;
+using Catch::Matchers::WithinAbs;
+using json = nlohmann::json;
+
+namespace {
+
+const std::string KOBRA = "kobra";
+
+struct Supply
+{
+    ScopedTemporaryFile file{".json"};
+    FilamentInventory   inventory{file.string()};
+    int                 material = 0;
+
+    Supply()
+    {
+        run({{"command", "save_material"}, {"manufacturer", "Polymaker"}, {"name", "PolyLite"}, {"type", "PLA"}, {"color", "#112233"},
+             {"density", 1.25}, {"diameter", 1.75}, {"net_weight", 1000}, {"spool_weight", 140}});
+        material = inventory.state()["materials"][0]["id"];
+        inventory.set_printer_slots(KOBRA, "Kobra S1 Max", {{"0:0", "ACE 1 · Slot 1", "PLA", "#112233"}, {"0:1", "ACE 1 · Slot 2", "", ""}});
+    }
+
+    void run(const json& command, std::int64_t now = 0) { REQUIRE(inventory.apply(command, now) == ""); }
+
+    int add_spool(const char* slot = nullptr)
+    {
+        run({{"command", "save_spool"}, {"material", material}, {"initial", 1000}, {"remaining", 1000}});
+        const int id = inventory.state()["spools"].back()["id"];
+        if (slot)
+            run({{"command", "assign"}, {"printer", KOBRA}, {"slot", slot}, {"spool", id}});
+        return id;
+    }
+
+    double remaining(int id) const { return remaining(inventory, id); }
+    static double remaining(const FilamentInventory& inventory, int id)
+    {
+        const json state = inventory.state();
+        for (const json& spool : state["spools"])
+            if (spool["id"] == id)
+                return spool["remaining"];
+        return -1;
+    }
+
+    void progress(double fraction, std::int64_t now)
+    {
+        PrintReport report;
+        report.active   = true;
+        report.key      = "lan:part.gcode";
+        report.file     = "part.gcode";
+        report.fraction = fraction;
+        inventory.report_print(KOBRA, report, now);
+    }
+    void idle(std::int64_t now, bool finished = false)
+    {
+        PrintReport report;
+        report.finished = finished;
+        inventory.report_print(KOBRA, report, now);
+    }
+    json last_entry() const { return inventory.state()["history"].at(0); }
+};
+
+} // namespace
+
+TEST_CASE("A print subtracts its filament from the assigned spools as it progresses", "[FilamentInventory]")
+{
+    Supply    supply;
+    const int first = supply.add_spool("0:0"), second = supply.add_spool("0:1");
+    supply.inventory.start_print(KOBRA, "part.gcode", {{"0:0", 100}, {"0:1", 40}}, 1000);
+    CHECK_THAT(supply.remaining(first), WithinAbs(1000, 1e-6));
+
+    supply.progress(0.25, 1100);
+    CHECK_THAT(supply.remaining(first), WithinAbs(975, 1e-6));
+    CHECK_THAT(supply.remaining(second), WithinAbs(990, 1e-6));
+
+    // A lower reading does not give filament back.
+    supply.progress(0.1, 1110);
+    CHECK_THAT(supply.remaining(first), WithinAbs(975, 1e-6));
+
+    supply.progress(0.99, 1200);
+    supply.idle(1205);
+    CHECK_THAT(supply.remaining(first), WithinAbs(900, 1e-6));
+    CHECK_THAT(supply.remaining(second), WithinAbs(960, 1e-6));
+    CHECK(supply.last_entry()["result"] == "finished");
+    CHECK_FALSE(supply.last_entry()["estimated"]);
+    CHECK_FALSE(supply.inventory.has_active_print(KOBRA));
+}
+
+TEST_CASE("A stopped print keeps only what it used", "[FilamentInventory]")
+{
+    Supply    supply;
+    const int spool = supply.add_spool("0:0");
+    supply.inventory.start_print(KOBRA, "part.gcode", {{"0:0", 100}}, 1000);
+    supply.progress(0.3, 1100);
+    supply.idle(1110);
+    CHECK_THAT(supply.remaining(spool), WithinAbs(970, 1e-6));
+    CHECK(supply.last_entry()["result"] == "stopped");
+}
+
+TEST_CASE("The state of the previous job does not end a print that has yet to start", "[FilamentInventory]")
+{
+    Supply    supply;
+    const int spool = supply.add_spool("0:0");
+    supply.inventory.start_print(KOBRA, "part.gcode", {{"0:0", 100}}, 1000);
+    supply.idle(1010, true);
+    CHECK(supply.inventory.has_active_print(KOBRA));
+    CHECK_THAT(supply.remaining(spool), WithinAbs(1000, 1e-6));
+}
+
+TEST_CASE("A print that ended unseen is estimated from its pace", "[FilamentInventory]")
+{
+    Supply    supply;
+    const int spool = supply.add_spool("0:0");
+    supply.inventory.start_print(KOBRA, "part.gcode", {{"0:0", 100}}, 0);
+    supply.progress(0.5, 1000);
+
+    SECTION("long enough ago to have finished")
+    {
+        supply.idle(5000);
+        CHECK_THAT(supply.remaining(spool), WithinAbs(900, 1e-6));
+        CHECK(supply.last_entry()["result"] == "finished");
+    }
+    SECTION("too soon to have finished")
+    {
+        supply.idle(1400);
+        CHECK_THAT(supply.remaining(spool), WithinAbs(930, 1e-6));
+        CHECK(supply.last_entry()["result"] == "stopped");
+    }
+    CHECK(supply.last_entry()["estimated"]);
+}
+
+TEST_CASE("A print continues after a restart without charging twice", "[FilamentInventory]")
+{
+    Supply    supply;
+    const int spool = supply.add_spool("0:0");
+    supply.inventory.start_print(KOBRA, "part.gcode", {{"0:0", 100}}, 1000);
+    supply.progress(0.4, 1100);
+
+    FilamentInventory reopened(supply.file.string());
+    REQUIRE(reopened.has_active_print(KOBRA));
+    PrintReport report;
+    report.active   = true;
+    report.key      = "lan:part.gcode";
+    report.fraction = 0.6;
+    reopened.report_print(KOBRA, report, 1200);
+    CHECK_THAT(Supply::remaining(reopened, spool), WithinAbs(940, 1e-6));
+}
+
+TEST_CASE("Another job ends the one before it", "[FilamentInventory]")
+{
+    Supply      supply;
+    const int   spool = supply.add_spool("0:0");
+    supply.inventory.start_print(KOBRA, "part.gcode", {{"0:0", 100}}, 1000);
+    supply.progress(0.5, 1100);
+    PrintReport report;
+    report.active   = true;
+    report.fraction = 0.6;
+
+    SECTION("unless only the connection names it differently")
+    {
+        report.key = GENERATE("cloud:42", "");
+        supply.inventory.report_print(KOBRA, report, 1110);
+        CHECK_THAT(supply.remaining(spool), WithinAbs(940, 1e-6));
+    }
+    SECTION("when the same connection reports another file")
+    {
+        report.key = "lan:other.gcode";
+        supply.inventory.report_print(KOBRA, report, 5000);
+        CHECK_THAT(supply.remaining(spool), WithinAbs(900, 1e-6));
+        CHECK(supply.last_entry()["estimated"]);
+    }
+}
+
+TEST_CASE("Swapping the spool during a print charges each spool for its part", "[FilamentInventory]")
+{
+    Supply    supply;
+    const int first = supply.add_spool("0:0"), second = supply.add_spool();
+    supply.inventory.start_print(KOBRA, "part.gcode", {{"0:0", 100}}, 1000);
+    supply.progress(0.25, 1100);
+    supply.run({{"command", "assign"}, {"printer", KOBRA}, {"slot", "0:0"}, {"spool", second}});
+    supply.progress(1, 1200);
+    supply.idle(1201);
+    CHECK_THAT(supply.remaining(first), WithinAbs(975, 1e-6));
+    CHECK_THAT(supply.remaining(second), WithinAbs(925, 1e-6));
+}
+
+TEST_CASE("Usage without a spool can be charged to one later", "[FilamentInventory]")
+{
+    Supply    supply;
+    const int spool = supply.add_spool();
+    supply.inventory.start_print(KOBRA, "part.gcode", {{"0:0", 100}}, 1000);
+    supply.progress(0.5, 1100);
+
+    SECTION("by assigning it during the print")
+    {
+        supply.run({{"command", "assign"}, {"printer", KOBRA}, {"slot", "0:0"}, {"spool", spool}});
+        CHECK_THAT(supply.remaining(spool), WithinAbs(950, 1e-6));
+    }
+    SECTION("from the history")
+    {
+        supply.idle(1110);
+        CHECK(supply.last_entry()["lines"][0]["spool"] == 0);
+        supply.run({{"command", "edit_usage"}, {"entry", supply.last_entry()["id"]}, {"line", 0}, {"spool", spool}});
+        CHECK_THAT(supply.remaining(spool), WithinAbs(950, 1e-6));
+        // Correcting the amount to nothing is a full refund.
+        supply.run({{"command", "edit_usage"}, {"entry", supply.last_entry()["id"]}, {"line", 0}, {"grams", 0}});
+        CHECK_THAT(supply.remaining(spool), WithinAbs(1000, 1e-6));
+    }
+}
+
+TEST_CASE("A print from elsewhere is charged by the printer's filament counter", "[FilamentInventory]")
+{
+    Supply      supply;
+    const int   first = supply.add_spool("0:0"), second = supply.add_spool("0:1");
+    PrintReport report;
+    report.active      = true;
+    report.key         = "lan:usb.gcode";
+    report.file        = "usb.gcode";
+    report.filament_mm = 10000;
+    report.loaded_slot = "0:0";
+    supply.inventory.report_print(KOBRA, report, 1000);
+    report.filament_mm = 15000;
+    report.loaded_slot = "0:1";
+    supply.inventory.report_print(KOBRA, report, 1100);
+    // 1 m of 1.75 mm filament is 2.405 cm3, and the material has 1.25 g/cm3.
+    CHECK_THAT(supply.remaining(first), WithinAbs(1000 - 30.066, 0.01));
+    CHECK_THAT(supply.remaining(second), WithinAbs(1000 - 15.033, 0.01));
+}
+
+TEST_CASE("A print from elsewhere is charged by weight when the printer knows it", "[FilamentInventory]")
+{
+    Supply      supply;
+    const int   spool = supply.add_spool("0:0");
+    PrintReport report;
+    report.active      = true;
+    report.loaded_slot = "0:0";
+    for (const double grams : {5., 5.01, 12.}) {
+        report.filament_g = grams;
+        supply.inventory.report_print(KOBRA, report, 1000);
+    }
+    CHECK_THAT(supply.remaining(spool), WithinAbs(988, 1e-6));
+}
+
+TEST_CASE("A spool is in one slot at a time", "[FilamentInventory]")
+{
+    Supply    supply;
+    const int spool = supply.add_spool("0:0");
+    REQUIRE(supply.inventory.material_in_slot(KOBRA, "0:0"));
+    CHECK(supply.inventory.material_in_slot(KOBRA, "0:0")->manufacturer == "Polymaker");
+    supply.run({{"command", "assign"}, {"printer", KOBRA}, {"slot", "0:1"}, {"spool", spool}});
+    CHECK_FALSE(supply.inventory.material_in_slot(KOBRA, "0:0"));
+    CHECK(supply.inventory.material_in_slot(KOBRA, "0:1"));
+
+    // What the printer reports about the slot does not change the assignment.
+    supply.inventory.set_printer_slots(KOBRA, "Kobra S1 Max", {{"0:0", "", "PETG", "#FFFFFF"}, {"0:1", "", "PETG", "#FFFFFF"}});
+    CHECK(supply.inventory.material_in_slot(KOBRA, "0:1"));
+
+    supply.run({{"command", "delete_spool"}, {"id", spool}});
+    CHECK_FALSE(supply.inventory.material_in_slot(KOBRA, "0:1"));
+}
+
+TEST_CASE("Weighing a spool subtracts the empty spool", "[FilamentInventory]")
+{
+    Supply    supply;
+    const int spool = supply.add_spool();
+    supply.run({{"command", "set_remaining"}, {"spool", spool}, {"gross", 540}});
+    CHECK_THAT(supply.remaining(spool), WithinAbs(400, 1e-6));
+    CHECK(supply.inventory.apply({{"command", "set_remaining"}, {"spool", spool}, {"gross", 100}}, 0) != "");
+    CHECK_THAT(supply.remaining(spool), WithinAbs(400, 1e-6));
+}
+
+TEST_CASE("Invalid edits of the filament supply are refused", "[FilamentInventory]")
+{
+    Supply     supply;
+    const int  spool   = supply.add_spool();
+    const json before  = supply.inventory.state();
+    const json command = GENERATE_COPY(json({{"command", "save_material"}, {"type", "PLA"}}),
+                                       json({{"command", "save_material"}, {"name", "x"}, {"type", "PLA"}, {"color", "red"}}),
+                                       json({{"command", "delete_material"}, {"id", supply.material}}),
+                                       json({{"command", "save_spool"}, {"material", 999}}),
+                                       json({{"command", "save_spool"}, {"id", spool}, {"remaining", -1}}),
+                                       json({{"command", "assign"}, {"printer", "other"}, {"slot", "0:0"}, {"spool", spool}}),
+                                       json({{"command", "record_usage"}, {"spool", spool}, {"grams", "many"}}), json("nonsense"));
+    CHECK(supply.inventory.apply(command, 0) != "");
+    CHECK(supply.inventory.state() == before);
+}
+
+TEST_CASE("Changes from another window are kept", "[FilamentInventory]")
+{
+    Supply            supply;
+    FilamentInventory other(supply.file.string());
+    REQUIRE(other.apply({{"command", "save_spool"}, {"material", supply.material}}, 0) == "");
+    supply.add_spool();
+    CHECK(supply.inventory.state()["spools"].size() == 2);
+}
+
+TEST_CASE("An unreadable filament supply is set aside", "[FilamentInventory]")
+{
+    ScopedTemporaryFile file(".json");
+    boost::nowide::ofstream(file.string()) << "{ not json";
+    FilamentInventory inventory(file.string());
+    CHECK(inventory.state()["error"] != "");
+    const std::string backup = file.string() + ".damaged";
+    CHECK(boost::filesystem::exists(backup));
+    boost::filesystem::remove(backup);
+}
+
+TEST_CASE("The filament catalog finds products by any of their words", "[FilamentCatalog]")
+{
+    FilamentCatalog catalog;
+    REQUIRE(catalog.parse(R"([
+        {"id": "a", "manufacturer": "Polymaker", "name": "PolyLite Teal", "material": "PLA", "density": 1.17, "weight": 1000,
+         "spool_weight": 140, "diameter": 1.75, "color_hex": "00AABB", "color_hexes": null, "extruder_temp": 210, "bed_temp": null},
+        {"id": "b", "manufacturer": "Polymaker", "name": "PolyLite Teal", "material": "PETG", "density": 1.25, "weight": 1000,
+         "spool_weight": null, "diameter": 2.85, "color_hex": null, "color_hexes": ["#112233FF", "445566"]},
+        {"name": ""}, 7])"));
+
+    const json pla = catalog.search("teal polymaker PLA", 10);
+    REQUIRE(pla.size() == 1);
+    CHECK(pla[0] == json({{"manufacturer", "Polymaker"}, {"name", "PolyLite Teal"}, {"type", "PLA"}, {"color", "#00AABB"},
+                          {"density", 1.17}, {"diameter", 1.75}, {"net_weight", 1000}, {"spool_weight", 140}, {"nozzle_temp", 210}}));
+    const json thick = catalog.search("2.85", 10);
+    REQUIRE(thick.size() == 1);
+    CHECK(thick[0]["color"] == "#112233");
+    CHECK(catalog.search("polymaker", 1).size() == 1);
+    CHECK(catalog.search("  ", 10).empty());
+
+    // A failed download does not lose the catalog.
+    CHECK_FALSE(catalog.parse("<html>Not found</html>"));
+    CHECK_FALSE(catalog.empty());
+}

@@ -21,10 +21,12 @@
 #include "DeviceCore/DevManager.h"
 #include "DeviceCore/DevStorage.h"
 #include "DeviceManager.hpp"
+#include "FilamentTracker.hpp"
 #include "GUI.hpp"
 #include "GUI_App.hpp"
 #include "I18N.hpp"
 #include "KobraCloudPrintHost.hpp"
+#include "MainFrame.hpp"
 #include "MsgDialog.hpp"
 #include "Widgets/ProgressDialog.hpp"
 #include "libslic3r/Preset.hpp"
@@ -133,6 +135,21 @@ KobraFilamentReport parse_kobra_filament_report(const nlohmann::json& message)
     return report;
 }
 
+// The filament_id of the preset that the user chose for the spool in a slot, or empty when that doesn't apply.
+static std::string assigned_filament_id(const PresetCollection& filaments, const MoonrakerPrinterAgent::AmsTrayData& tray)
+{
+    const auto*  frame    = wxGetApp().mainframe;
+    auto*        tracker  = frame ? wxGetApp().mainframe->filament_tracker() : nullptr;
+    const auto*  material = tracker ? tracker->kobra_material(tray.slot_index) : nullptr;
+    // The printer wins when it reports another material, because the spool was changed without assigning the new one.
+    if (!material || material->preset.empty() || kobra_material_type(material->type) != tray.tray_type)
+        return {};
+    for (const Preset& preset : filaments.get_presets())
+        if (preset.is_compatible && !preset.filament_id.empty() && (preset.alias == material->preset || preset.name == material->preset))
+            return preset.filament_id;
+    return {};
+}
+
 std::string resolve_kobra_filament_id(const PresetCollection& filaments, const std::string& material)
 {
     // Names the ACE uses for materials that presets call something else.
@@ -218,8 +235,11 @@ std::unique_ptr<MachineObject> read_kobra_filaments(wxWindow* parent)
         return nullptr;
     }
 
-    for (auto& tray : report.trays)
-        tray.tray_info_idx = resolve_kobra_filament_id(bundle->filaments, tray.tray_type);
+    for (auto& tray : report.trays) {
+        tray.tray_info_idx = assigned_filament_id(bundle->filaments, tray);
+        if (tray.tray_info_idx.empty())
+            tray.tray_info_idx = resolve_kobra_filament_id(bundle->filaments, tray.tray_type);
+    }
 
     // Not registered with the DeviceManager, so nothing else treats the Kobra as a connected Bambu-style printer.
     auto machine = std::make_unique<MachineObject>(devices, devices->get_agent(), report.printer_name,

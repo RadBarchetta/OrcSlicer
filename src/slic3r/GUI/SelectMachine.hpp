@@ -16,6 +16,7 @@
 #include "slic3r/GUI/DeviceCore/DevDefs.h"
 #include "slic3r/GUI/Widgets/TextInput.hpp"
 #include "slic3r/GUI/Jobs/PrintJob.hpp"
+#include "slic3r/Utils/FilamentInventory.hpp"
 #include "libslic3r/GCode/ThumbnailData.hpp"
 #include "slic3r/GUI/Widgets/StaticBox.hpp"
 #include "libslic3r/CommonDefs.hpp"
@@ -505,6 +506,8 @@ public:
     void on_ok_btn(wxCommandEvent& event);
     void Enable_Auto_Refill(bool enable);
     void on_send_print();
+    // What the plate being sent takes from each AMS slot or spool holder, for the filament inventory.
+    std::vector<PlannedFilament> planned_filaments() const;
     void clear_ip_address_config(wxCommandEvent& e);
     void on_refresh(wxCommandEvent& event);
     void on_set_finish_mapping(wxCommandEvent& evt);

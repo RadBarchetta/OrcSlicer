@@ -205,6 +205,7 @@
 #include "wxExtensions.hpp"
 #include "../Utils/PrintHost.hpp"
 #include "MainFrame.hpp"
+#include "FilamentTracker.hpp"
 #ifdef SLIC3R_CAD
 #include "slic3r/GUI/CAD/DesignPanel.hpp"
 #endif
@@ -21335,6 +21336,9 @@ void Plater::send_calibration_job_finished(wxCommandEvent & evt)
 
 void Plater::print_job_finished(wxCommandEvent &evt)
 {
+    if (FilamentTracker* tracker = wxGetApp().mainframe ? wxGetApp().mainframe->filament_tracker() : nullptr)
+        tracker->print_sent(evt.GetString().ToStdString());
+
     //start print failed
     if (p) {
 #ifdef __APPLE__

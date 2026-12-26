@@ -189,6 +189,37 @@ def sliced_layers(data):
     return int(match[1]) if match else None
 
 
+def sliced_filament(data):
+    """Read the grams that the slicer expects each filament of the plate to use."""
+    marker = b"; filament used [g] ="
+    start = data.rfind(marker)
+    if start < 0:
+        return []
+    try:
+        return [float(value) for value in data[start + len(marker):start + 4096].splitlines()[0].split(b",")]
+    except ValueError:
+        return []
+
+
+def announce_print(transport, name, usage, mapping):
+    """Tell the filament inventory which ACE slots a started print takes its filament from."""
+    page = api.get("_orc_page")
+    if page is None or not usage:
+        return
+    try:
+        slots = {}
+        if mapping and mapping.get("use_ams"):
+            slots = {entry["paint_index"]: entry["ams_index"] for entry in mapping["ams_box_mapping"]}
+        page.post_message({"type": "orc_print_started", "transport": transport, "file": name,
+                           "filaments": [{"slot": slots.get(index, -1), "grams": grams}
+                                         for index, grams in enumerate(usage) if grams > 0]})
+    except Exception as error:
+        # The print is already running, so this must not report it as failed.
+        import sys
+
+        print("Kobra: the filament of the print is not counted.", type(error).__name__, error, file=sys.stderr)
+
+
 def fill_print_gaps(job, metrics):
     """Replace missing or zero readings of an active job, marking the ones that are estimates."""
     for metric, value in metrics.items():
@@ -251,7 +282,11 @@ def install_cloud_print_mapping():
             boxes = [(index, box) for index, box in enumerate(reported) if connected_ace(box)]
             pending.mapping = cloud_print_mapping(file_id, boxes, token)
             pending.target = (int(file_id), target)
-            return original_start(file_id, target)
+            started = original_start(file_id, target)
+            sliced = api.get("_orc_uploaded_filament", {}).get(int(file_id))
+            if started[0] and sliced:
+                announce_print("cloud", *sliced, pending.mapping)
+            return started
         except ValueError as exc:
             return False, str(exc)
         except Exception:
@@ -259,6 +294,17 @@ def install_cloud_print_mapping():
         finally:
             pending.target = None
             pending.mapping = None
+
+    original_upload_bytes = api.get("upload_gcode_bytes")
+
+    def upload_gcode_bytes(data, name, on_progress=None):
+        result = original_upload_bytes(data, name, on_progress)
+        # Only the newest upload can be the one that is started next.
+        api["_orc_uploaded_filament"] = {int(result["file_id"]): (result["name"], sliced_filament(bytes(data)))}
+        return result
+
+    if callable(original_upload_bytes):
+        api["upload_gcode_bytes"] = upload_gcode_bytes
 
     # The cloud numbers each printing phase, including the leveling and feeding steps.
     api["ACTIVE_PROJECT_STATES"] = set(api["ACTIVE_PROJECT_STATES"]) | set(PRINT_ACTIVITIES) - {2, 3, 12}
@@ -1259,6 +1305,7 @@ def dispatch_filament_sync(page, message):
 def dispatch(page, message):
     state = api["STATE"]
     action = message["type"]
+    api["_orc_page"] = page
     install_lan_print_bridge()
     if action == "schnitt_filament_sync":
         dispatch_filament_sync(page, message)
@@ -2401,6 +2448,7 @@ def install_lan_print_bridge():
                         current = printer.snapshot()["job"]
                         if not current["active"] or current["name"] != stored:
                             raise ValueError("The file uploaded, but the printer did not confirm print start.")
+                    announce_print("lan", stored, sliced_filament(data), mapping)
             request._send_json(201, {"done": True, "files": {"local": {
                 "name": stored, "origin": "local", "path": stored}}})
         except ValueError as error:

@@ -50,6 +50,7 @@
 // comes first, which silently defeats PluginPages' selection round-trip across a tab relayout.
 #define TAB_ID_MONITOR_WEB   "monitor_web"
 #define TAB_ID_MULTI_DEVICE  "multi_device"
+#define TAB_ID_FILAMENT      "filament"
 #define TAB_ID_PROJECT       "project"
 #define TAB_ID_CALIBRATION   "calibration"
 
@@ -91,6 +92,8 @@ class Input_Shaping_Freq_Test_Dlg;
 class Input_Shaping_Damp_Test_Dlg;
 class Cornering_Test_Dlg;
 template <class Panel> class LazyPage;
+class FilamentPanel;
+class FilamentTracker;
 class Plater;
 #ifdef SLIC3R_CAD
 class DesignPanel;
@@ -498,6 +501,8 @@ public:
     // True while either of the two tabs backed by m_plater is selected.
     bool is_prepare_or_preview_tab() const;
     PluginPages& plugin_pages() { return m_plugin_pages; }
+    // Null until the tabs are created and once the window closes.
+    FilamentTracker* filament_tracker() { return m_filament_tracker.get(); }
 
     PA_Calibration_Dlg* m_pa_calib_dlg{ nullptr };
     FlowRateCalibrationDialog* m_flow_rate_calib_dlg{ nullptr };
@@ -528,6 +533,8 @@ public:
 
     //AuxiliaryPanel*       m_auxiliary{ nullptr };
     LazyPage<MultiMachinePage>* m_multi_machine_page{ nullptr };
+    LazyPage<FilamentPanel>* m_filament_page{ nullptr };
+    std::unique_ptr<FilamentTracker> m_filament_tracker;
     LazyPage<ProjectPanel>* m_project_page{ nullptr };
 
     LazyPage<CalibrationPanel>* m_calibration_page{ nullptr };

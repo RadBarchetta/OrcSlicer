@@ -25,6 +25,8 @@
 #include "slic3r/GUI/PrinterWebView.hpp"
 #include "slic3r/GUI/MultiMachinePage.hpp"
 #include "slic3r/GUI/CalibrationPanel.hpp"
+#include "slic3r/GUI/FilamentPanel.hpp"
+#include "slic3r/GUI/FilamentTracker.hpp"
 #include "slic3r/GUI/ReleaseNote.hpp"
 #include "slic3r/GUI/GUI.hpp"
 #include <vector>
@@ -1346,6 +1348,7 @@ void MainFrame::shutdown()
     if (ProjectPanel* project = ProjectPanel::if_built())
         project->shutdown();
     m_plugin_pages.shutdown();
+    m_filament_tracker.reset();
     if (m_plater != nullptr)
         m_plater->remove_dock_panes();
 #ifdef SLIC3R_CAD
@@ -1633,6 +1636,13 @@ void MainFrame::init_tabpanel() {
     if (wxGetApp().is_enable_multi_machine()) {
         // TODO: change the bitmap
         m_tabpanel->AddPage(TAB_ID_MULTI_DEVICE, m_multi_machine_page, _L("Multi-device"), "tab_multi_active");
+    }
+
+    if (wxGetApp().is_editor()) {
+        m_filament_tracker = std::make_unique<FilamentTracker>();
+        m_filament_page    = new LazyPage<FilamentPanel>(m_tabpanel, TAB_ID_FILAMENT, 55);
+        m_lazy_pages.push_back(m_filament_page);
+        m_tabpanel->AddPage(TAB_ID_FILAMENT, m_filament_page, _L("Filament"), "tab_filament_active");
     }
 
     m_project_page = new LazyPage<ProjectPanel>(m_tabpanel, TAB_ID_PROJECT, 60);

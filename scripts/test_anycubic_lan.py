@@ -301,6 +301,28 @@ class TestKobraLan(TestCase):
             workers[1]()
             self.assertFalse(scope["lan_busy"](page))
 
+    def test_started_print_reports_the_filament_of_each_slot(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        gcode = b"; filament used [mm] = 100.00, 0, 50.00\n; filament used [g] = 12.50, 0, 3.25\n; filament cost = 1\n"
+        usage = scope["sliced_filament"](gcode)
+        self.assertEqual(usage, [12.5, 0, 3.25])
+        self.assertEqual(scope["sliced_filament"](b"G1 X1"), [])
+        page = SimpleNamespace(post_message=Mock())
+        mapping = {"use_ams": True, "ams_box_mapping": [{"paint_index": 0, "ams_index": 5}, {"paint_index": 2, "ams_index": 1}]}
+        with patch.dict(scope, {"api": {"_orc_page": page}}):
+            scope["announce_print"]("lan", "part.gcode", usage, mapping)
+            self.assertEqual(page.post_message.call_args.args[0], {
+                "type": "orc_print_started", "transport": "lan", "file": "part.gcode",
+                "filaments": [{"slot": 5, "grams": 12.5}, {"slot": 1, "grams": 3.25}]})
+            scope["announce_print"]("lan", "part.gcode", [12.5], {"use_ams": False})
+            self.assertEqual(page.post_message.call_args.args[0]["filaments"], [{"slot": -1, "grams": 12.5}])
+            # A print that runs must not be reported as failed.
+            page.post_message.side_effect = RuntimeError("closed")
+            with redirect_stderr(StringIO()):
+                scope["announce_print"]("lan", "part.gcode", usage, mapping)
+
     def test_failed_update_says_why(self):
         from types import SimpleNamespace
         from unittest.mock import MagicMock, patch

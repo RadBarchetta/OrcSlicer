@@ -5,6 +5,7 @@
 #include "libslic3r/Thread.hpp"
 #include "libslic3r/Color.hpp"
 #include "FilamentBitmapUtils.hpp"
+#include "FilamentTracker.hpp"
 #include "GUI.hpp"
 #include "GUI_App.hpp"
 #include "GUI_Preview.hpp"
@@ -3832,8 +3833,43 @@ void SelectMachineDialog::on_send_print()
         agent->track_update_property(dev_ota_str, obj_->get_ota_version());
     }
 
+    if (FilamentTracker* tracker = wxGetApp().mainframe ? wxGetApp().mainframe->filament_tracker() : nullptr)
+        tracker->expect_print(obj_->get_dev_id(), m_print_job->m_project_name, planned_filaments());
+
     replace_job(*m_worker, m_print_job);
     BOOST_LOG_TRIVIAL(info) << "print_job: start print job";
+}
+
+std::vector<PlannedFilament> SelectMachineDialog::planned_filaments() const
+{
+    std::vector<FilamentInfo> used;
+    if (m_print_type == PrintFromType::FROM_NORMAL) {
+        PartPlateList& plates = m_plater->get_partplate_list();
+        const auto     add    = [&used](PartPlate* plate) {
+            if (!plate)
+                return;
+            PlateData data;
+            data.parse_filament_info(plate->get_slice_result());
+            used.insert(used.end(), data.slice_filaments_info.begin(), data.slice_filaments_info.end());
+        };
+        if (m_print_plate_idx == PLATE_ALL_IDX)
+            for (int i = 0; i < plates.get_plate_count(); ++i)
+                add(plates.get_plate(i));
+        else
+            add(m_print_plate_idx >= 0 ? plates.get_plate(m_print_plate_idx) : plates.get_curr_plate());
+    } else if (m_print_plate_idx >= 0 && m_print_plate_idx < static_cast<int>(m_required_data_plate_data_list.size())) {
+        used = m_required_data_plate_data_list[m_print_plate_idx]->slice_filaments_info;
+    }
+
+    std::vector<PlannedFilament> plan;
+    for (const FilamentInfo& filament : used) {
+        const auto mapped = std::find_if(m_ams_mapping_result.begin(), m_ams_mapping_result.end(),
+                                         [&filament](const FilamentInfo& entry) { return entry.id == filament.id; });
+        // Without an AMS, everything comes from the spool holder.
+        const bool in_slot = mapped != m_ams_mapping_result.end() && !mapped->ams_id.empty() && !mapped->slot_id.empty();
+        plan.push_back({in_slot ? mapped->ams_id + ":" + mapped->slot_id : std::to_string(VIRTUAL_TRAY_MAIN_ID) + ":0", filament.used_g});
+    }
+    return plan;
 }
 
 void SelectMachineDialog::clear_ip_address_config(wxCommandEvent& e)

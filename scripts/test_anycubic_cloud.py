@@ -66,6 +66,32 @@ class TestAnycubicCloud(TestCase):
             with self.subTest(code=code):
                 self.assertEqual(find([{"printer_id": 7, "print_status": code}], 7) is not None, active)
 
+    def test_started_cloud_print_reports_its_filament(self):
+        page = SimpleNamespace(post_message=Mock())
+        self.api["_orc_page"] = page
+        self.api["_upload_gcode_common"] = Mock(return_value={"file_id": 31, "name": NAME, "size": 9})
+        self.api["upload_gcode_bytes"](b"; filament used [g] = 4.00, 6.50\n", NAME)
+        self.state.printer["model"] = "Anycubic Kobra S1 Max"
+        slots = [{"index": index, "type": "PLA", "color": [index, 0, 0]} for index in range(4)]
+        paints = [{"paint_index": index, "paint_color": [3 - index, 0, 0], "material_type": "PLA", "filament_used": 1}
+                  for index in range(2)]
+
+        def http(_method, path, *_args, **_kwargs):
+            if "printer/info" in path:
+                return {"code": 1, "data": {"id": 7, "device_status": 1,
+                                            "multi_color_box": [{"id": 0, "status": 1, "slots": slots}]}}
+            if path == "/work/index/files":
+                return {"data": [{"id": 31, "gcode_id": 5}]}
+            if "infoFdm" in path:
+                return {"data": {"file_id": 31, "slice_param": {"paint_infos": paints}}}
+            return {"code": 1}
+
+        self.api["_http_json"] = http
+        self.api["select_printer_by_id"] = lambda _id: self.state.printer
+        self.assertEqual(self.api["start_print"](31, 7)[0], True)
+        self.assertEqual(page.post_message.call_args.args[0]["filaments"],
+                         [{"slot": 3, "grams": 4.0}, {"slot": 2, "grams": 6.5}])
+
     def test_refused_ace_order_does_not_hide_the_totals(self):
         def http(_method, path, *_args, **_kwargs):
             if "printer/info" in path:

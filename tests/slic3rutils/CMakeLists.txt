@@ -25,6 +25,8 @@ add_executable(${_TEST_NAME}_tests
     test_part_plate.cpp
     test_scene_raycaster.cpp
     test_scene_benchmark.cpp
+    test_filament_inventory.cpp
+    test_filament_tracker.cpp
     test_kobra_filament_sync.cpp
     test_lazy.cpp
     test_prebuild_queue.cpp
