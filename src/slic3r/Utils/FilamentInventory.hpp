@@ -143,6 +143,8 @@ public:
     const InventoryPrinter* printer(const std::string& key) const;
     const FilamentMaterial* material(int id) const;
     const FilamentMaterial* material_in_slot(const std::string& printer, const std::string& slot) const;
+    // What a meter of the filament in a slot weighs. Usual PLA is assumed when no spool is assigned.
+    double grams_per_meter(const std::string& printer, const std::string& slot) const;
 
     // Picks up changes that another window wrote to the file. Returns whether there were any.
     bool reload_if_changed();

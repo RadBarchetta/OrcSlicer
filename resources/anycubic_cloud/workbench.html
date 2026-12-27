@@ -420,7 +420,18 @@
     if (Number.isFinite(totals.filament_kg)) stats.filament.textContent = totals.filament_kg.toFixed(1) + ' kg';
     if (Number.isInteger(totals.print_count)) stats.prints.textContent = totals.print_count;
   }
+  // The Filament page knows what a meter weighs. A finished print keeps the weight it had, whatever is loaded next.
+  let gramsPerMeter = 0;
+  try { gramsPerMeter = Number(localStorage.getItem('orc.gramsPerMeter')) || 0; } catch {}
+  let shownJob = {};
+  function setGramsPerMeter(value) {
+    if (!(value > 0) || (gramsPerMeter && !jobRunning)) return;
+    gramsPerMeter = value;
+    try { localStorage.setItem('orc.gramsPerMeter', value); } catch {}
+    if (lanActive) showJobStats(shownJob);
+  }
   function showJobStats(print) {
+    shownJob = print;
     const minutes = Math.floor(print.elapsed);
     // The last job's values stay until the next one starts.
     const mark = print.last_print_partial ? '~' : '';
@@ -428,7 +439,10 @@
     stats.hours.title = stats.filament.title = note;
     stats.hours.textContent = print.elapsed > 0 ? mark +
       (minutes >= 60 ? Math.floor(minutes / 60) + 'h ' : '') + minutes % 60 + (minutes >= 60 ? 'm' : ' min') : '—';
-    stats.filament.textContent = print.filament_mm > 0 ? mark + (print.filament_mm / 1000).toFixed(1) + ' m' : '—';
+    const length = print.filament_mm / 1000;
+    const weight = length * gramsPerMeter;
+    stats.filament.textContent = length > 0 ? mark + length.toFixed(1) + ' m' +
+      (weight > 0 ? ' (' + (weight < 10 ? weight.toFixed(1) : Math.round(weight)) + ' g)' : '') : '—';
   }
   const printActivity = byId('progress').closest('.card').querySelector('.label');
   const printState = byId('printState');
@@ -1282,6 +1296,12 @@
     dryMaterials.textContent = materials.length ? 'ACE materials · ' + materials.join(', ') : '';
     dryingSettings.dialog.showModal();
   }
+  // The spool assigned to the Rack on the Filament page. It fills in when the printer has nothing for the Rack.
+  let assignedRack = null;
+  function rackBox(rack) {
+    const reported = rack?.type || !assignedRack ? {...rack, material: rack?.type} : assignedRack;
+    return {rack: true, index: 0, reported: rack, slots: [{...reported, index: 0}]};
+  }
   function updateMaterial(entry, box) {
     entry.box = box;
     for (const [index, image, label] of entry.spools) {
@@ -1355,7 +1375,7 @@
     tabs.append(rackTab);
     material.append(heading, tabs);
     const sources = materialMode === 'rack'
-      ? [{rack: true, index: 0, slots: [{...rack, material: rack.type, index: 0}]}]
+      ? [rackBox(rack)]
       : boxes;
     for (const box of sources) {
       const panel = document.createElement('div');
@@ -1440,6 +1460,15 @@
       if (message.lan && !lanActive) modes[1].click();
       return;
     }
+    if (message?.type === 'orc_inventory') {
+      assignedRack = message.rack && {
+        material: message.rack.material, color: message.rack.color.slice(1).match(/../g).map(hex => parseInt(hex, 16))
+      };
+      const panel = materialPanels.get(0);
+      if (panel?.box.rack) updateMaterial(panel, rackBox(panel.box.reported));
+      setGramsPerMeter(message.grams_per_meter);
+      return;
+    }
     if (message?.type === 'orc_slot') {
       if ((message.transport === 'lan') === lanActive) changeSlot(message);
       return;
@@ -1490,9 +1519,7 @@
         const boxes = message.material_boxes || [];
         const mode = boxes.map(box => box.index).join(',') || (message.rack ? 'rack' : '');
         if (mode !== materialMode) showMaterials(boxes, message.rack);
-        else if (mode === 'rack') updateMaterial(materialPanels.get(0), {
-          rack: true, index: 0, slots: [{...message.rack, material: message.rack.type, index: 0}]
-        });
+        else if (mode === 'rack') updateMaterial(materialPanels.get(0), rackBox(message.rack));
         else for (const box of boxes) updateMaterial(materialPanels.get(box.index), box);
         aceAvailable = boxes.length > 0;
         slides[1].details.textContent = boxes.map(box =>

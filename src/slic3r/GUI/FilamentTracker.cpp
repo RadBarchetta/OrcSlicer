@@ -368,6 +368,9 @@ void FilamentTracker::handle_kobra_message(const json& message)
             changed |= m_inventory.set_printer_slots(KOBRA, "Anycubic Kobra S1 Max", std::move(*update.slots));
             if (!update.loaded_slot.empty())
                 m_kobra_loaded_slot = update.loaded_slot;
+            if (update.has_rack)
+                fill_kobra_rack();
+            send_to_kobra_page(); // The page may have just opened
         }
     }
     if (update.started) {
@@ -514,8 +517,22 @@ void FilamentTracker::send(const json& message)
         (*page)(message);
 }
 
+void FilamentTracker::send_to_kobra_page()
+{
+    json rack;
+    if (const FilamentMaterial* material = m_inventory.material_in_slot(KOBRA, EXTERNAL_SLOT)) {
+        const std::string type = kobra_material_type(*material);
+        rack = {{"material", type.empty() ? material->type : type}, {"color", material->color}};
+    }
+    post_to_kobra_page(json({{"type", "orc_inventory"},
+                             {"rack", rack},
+                             {"grams_per_meter", m_inventory.grams_per_meter(KOBRA, m_kobra_loaded_slot)}})
+                           .dump(-1, ' ', true, json::error_handler_t::replace));
+}
+
 void FilamentTracker::send_state()
 {
+    send_to_kobra_page();
     if (m_page.expired())
         return;
     json state         = m_inventory.state();
@@ -568,10 +585,34 @@ void FilamentTracker::on_page_message(const json& message)
     if (error.empty() && command == "assign") {
         const std::string printer = text(message, "printer"), slot = text(message, "slot");
         forget_slot_change(printer, slot);
+        if (printer == KOBRA && slot == EXTERNAL_SLOT && m_kobra_loaded_slot == EXTERNAL_SLOT)
+            m_fill_kobra_rack = false; // Written below, if the user wants that
         if (flag(message, "update_printer") && m_inventory.material_in_slot(printer, slot))
             printer == KOBRA ? write_kobra_slot(slot) : write_ams_slot(printer, slot);
     }
     send_state();
+}
+
+void FilamentTracker::fill_kobra_rack()
+{
+    const InventoryPrinter* printer = m_inventory.printer(KOBRA);
+    if (!printer || printer->slots.empty())
+        return;
+    const PrinterSlot& rack = printer->slots.back();
+    if (printer->slots.size() > 1) {
+        m_fill_kobra_rack = true;
+        return;
+    }
+    // At startup it is unknown who set the rack last, so only an empty one is filled.
+    if (!m_fill_kobra_rack)
+        m_fill_kobra_rack = rack.type.empty();
+    const bool changing = std::any_of(m_changes.begin(), m_changes.end(), [](const SlotChange& change) { return change.printer == KOBRA; });
+    if (!*m_fill_kobra_rack || changing || m_inventory.has_active_print(KOBRA))
+        return;
+    m_fill_kobra_rack = false;
+    const FilamentMaterial* material = m_inventory.material_in_slot(KOBRA, EXTERNAL_SLOT);
+    if (material && (rack.type != kobra_material_type(*material) || !boost::iequals(rack.color, material->color)))
+        write_kobra_slot(EXTERNAL_SLOT);
 }
 
 void FilamentTracker::write_kobra_slot(const std::string& slot)

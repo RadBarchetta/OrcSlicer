@@ -274,6 +274,18 @@ TEST_CASE("A spool is in one slot at a time", "[FilamentInventory]")
     CHECK_FALSE(supply.inventory.material_in_slot(KOBRA, "0:1"));
 }
 
+TEST_CASE("A meter of filament weighs what its material says", "[FilamentInventory]")
+{
+    Supply supply;
+    CHECK_THAT(supply.inventory.grams_per_meter(KOBRA, "0:0"), WithinAbs(2.98, 0.01)); // PLA of 1.75 mm
+    supply.run({{"command", "save_material"}, {"name", "Thick"}, {"type", "PETG"}, {"color", "#000000"}, {"density", 1.27}, {"diameter", 2.85}});
+    const int material = supply.inventory.state()["materials"].back()["id"];
+    supply.run({{"command", "save_spool"}, {"material", material}, {"initial", 1000}, {"remaining", 1000}});
+    const int spool = supply.inventory.state()["spools"].back()["id"];
+    supply.run({{"command", "assign"}, {"printer", KOBRA}, {"slot", "0:0"}, {"spool", spool}});
+    CHECK_THAT(supply.inventory.grams_per_meter(KOBRA, "0:0"), WithinAbs(8.10, 0.01));
+}
+
 TEST_CASE("Weighing a spool subtracts the empty spool", "[FilamentInventory]")
 {
     Supply    supply;

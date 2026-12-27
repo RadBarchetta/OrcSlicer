@@ -38,7 +38,8 @@ A printer accepts only names from its own list, so the inventory translates a ma
 
 - The Kobra knows the names that Anycubic Slicer Next offers. A material uses the name chosen for it, else the name in
   its Anycubic preset, else its own type or the closest basic one. PA6-GF becomes PA. When nothing fits, the slot is not
-  changed and the user is told why. The rack can only be changed while no ACE is connected.
+  changed and the user is told why. The rack can only be changed while no ACE is connected. When
+  the ACE is disconnected, the spool assigned to the rack is sent then, and the Device page shows it at once.
 - A Bambu slot takes a filament preset of that printer: the one chosen for the material, else one that names the product,
   else the generic preset of its type. A spool with a Bambu RFID tag sets its slot itself and can't be changed.
 
@@ -60,6 +61,9 @@ in LAN mode reports neither, and the user enters the usage by hand.
 Orc Slicer only counts while it is running. When a print ends unseen, the rest is estimated from its pace and marked
 as an estimate. Usage of a slot without a spool stays in the history, where the user can choose the spool later. Every
 history line can be corrected, and a spool can be set to a weighed amount.
+
+Amounts are kept in grams. The density and diameter of the material give the length, so the Filament page and the job
+shown on the Device page state both.
 
 ## Filament sync
 

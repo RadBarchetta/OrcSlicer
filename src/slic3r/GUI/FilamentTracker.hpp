@@ -84,9 +84,13 @@ private:
 
     void send(const nlohmann::json& message);
     void send_state();
+    // What the Device page shows of the inventory: the spool of the rack, and the weight of a meter of the loaded filament.
+    void send_to_kobra_page();
     void send_presets();
     void send_notice(bool ok, const std::string& text);
     // Pass the color and material of an assigned spool on to its slot.
+    // Once the ACE is disconnected, the Kobra prints from the rack, so tell it what is there.
+    void fill_kobra_rack();
     void write_kobra_slot(const std::string& slot);
     void write_ams_slot(const std::string& printer, const std::string& slot);
     void search_catalog(const std::string& query);
@@ -131,6 +135,7 @@ private:
     std::int64_t                         m_kobra_heard_from = 0;
     std::int64_t                         m_kobra_asked      = 0;
     std::vector<SlotChange>              m_changes;
+    std::optional<bool>                  m_fill_kobra_rack; // Whether to do so when no ACE is connected. Unset until the first report.
 
     std::shared_ptr<const FilamentCatalog> m_catalog;
     bool                                   m_catalog_loading = false;

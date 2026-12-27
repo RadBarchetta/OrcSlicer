@@ -422,6 +422,8 @@ TEST_CASE("A reloaded plugin page is recognised by its base URL, fragment aside"
     const Slic3r::ScopedResourcesDir resources("web content check");
 
     // The swapped-in page, then after an in-page anchor and a reload.
+    CHECK(is_bootstrap_url(bootstrap_url()));
+    CHECK_FALSE(is_bootstrap_url(content_base_url()));
     CHECK(is_content_url(content_base_url()));
     CHECK(is_content_url(content_base_url() + "#tab2"));
     const wxString unescaped = wxURI::Unescape(content_base_url());

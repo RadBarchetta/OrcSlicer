@@ -383,6 +383,14 @@ const FilamentMaterial* FilamentInventory::material_in_slot(const std::string& p
     return nullptr;
 }
 
+double FilamentInventory::grams_per_meter(const std::string& printer, const std::string& slot) const
+{
+    const FilamentMaterial  usual;
+    const FilamentMaterial* assigned = material_in_slot(printer, slot);
+    const FilamentMaterial& material = assigned ? *assigned : usual;
+    return PI * material.diameter * material.diameter / 4 * material.density;
+}
+
 const FilamentMaterial* FilamentInventory::material(int id) const
 {
     const auto it = std::find_if(m_materials.begin(), m_materials.end(), [id](const auto& candidate) { return candidate.id == id; });
@@ -745,12 +753,8 @@ bool FilamentInventory::report_print(const std::string& printer, const PrintRepo
         const bool   by_weight = report.filament_g >= 0;
         const double count     = by_weight ? report.filament_g : report.filament_mm;
         double       grams     = count - print.counted;
-        if (!by_weight) {
-            const FilamentMaterial* material = material_in_slot(printer, report.loaded_slot);
-            const FilamentMaterial  usual;
-            const double            radius = (material ? material->diameter : usual.diameter) / 2;
-            grams *= PI * radius * radius / 1000 * (material ? material->density : usual.density);
-        }
+        if (!by_weight)
+            grams *= grams_per_meter(printer, report.loaded_slot) / 1000;
         if (grams >= MIN_CHARGE) {
             charge(printer, print, report.loaded_slot, grams);
             print.counted = count;
