@@ -492,7 +492,8 @@ def material_boxes(detail, live_boxes):
     return result
 
 
-def read_live_boxes(state, printer, token):
+def read_live_report(state, printer, token, kind, order, read):
+    """Send a Cloud order and return what `read` finds in the printer's live answer, or None."""
     with state.lock:
         service = state.mqtt_service
         if not state.mqtt_connected or service is None or service.client is None:
@@ -501,33 +502,45 @@ def read_live_boxes(state, printer, token):
     topic = service._topic(printer)
     if not topic.endswith("/#"):
         return None
-    topic = topic[:-1] + "multiColorBox/#"
+    topic = topic[:-1] + kind + "/#"
     ready = api["threading"].Event()
-    boxes = []
+    found = []
 
     def receive(client_arg, userdata, message):
         try:
             report = api["json"].loads(message.payload)
-            data = report.get("data")
-            if (not message.retain and report.get("action") == "getInfo" and
-                    report.get("state") in ("success", "done") and isinstance(data, dict) and
-                    "multi_color_box" in data):
-                value = data["multi_color_box"]
-                if value is None or isinstance(value, (dict, list)):
-                    boxes.extend(box_entries(value))
+            if (not message.retain and report.get("state") in ("success", "done") and
+                    isinstance(report.get("data"), dict)):
+                value = read(report["action"], report["data"])
+                if value is not None:
+                    found.append(value)
                     ready.set()
-        except (ValueError, TypeError, AttributeError):
+        except (ValueError, TypeError, AttributeError, KeyError):
             pass
         service._on_message(client_arg, userdata, message)
 
     client.message_callback_add(topic, receive)
     try:
         response = api["_http_json"]("POST", api["SEND_ORDER_PATH"], {
-            "order_id": 1206, "printer_id": int(printer["id"]), "project_id": 0,
+            "printer_id": int(printer["id"]), **order,
         }, token=token, timeout=4)
-        return list(boxes) if response.get("code") == 1 and ready.wait(3) else None
+        return found[0] if response.get("code") == 1 and ready.wait(3) else None
     finally:
         client.message_callback_remove(topic)
+
+
+def read_live_boxes(state, printer, token):
+    def read(action, data):
+        value = data.get("multi_color_box", False)
+        return box_entries(value) if action == "getInfo" and (value is None or isinstance(value, (dict, list))) else None
+
+    return read_live_report(state, printer, token, "multiColorBox", {"order_id": 1206, "project_id": 0}, read)
+
+
+def read_live_rack(state, printer, token):
+    """Read the external spool, which the printer reports only while no ACE is connected."""
+    return read_live_report(state, printer, token, "extfilbox", {"order_id": 1230, "data": {}},
+                            lambda _action, data: data if data.get("type") else None)
 
 
 def light_report(payload):
@@ -1543,6 +1556,11 @@ def dispatch(page, message):
                 # The plugin raises RuntimeError for HTTP errors, such as an order refused during a print.
                 live_boxes = None
             spool = rack_spool(detail, live_boxes)
+            if live_boxes is not None and not spool.get("type") and not any(map(connected_ace, live_boxes)):
+                try:
+                    spool = read_live_rack(state, printer, token) or spool
+                except (OSError, RuntimeError, ValueError):
+                    pass
             nozzle_reading = cloud_nozzle(printer, token) if online else None
             post("ok", printer_id=printer_id, model=detail.get("model") or printer.get("model"),
                  firmware=base.get("firmware_version"), cn=base.get("description"),
@@ -1792,7 +1810,7 @@ class KobraLan:
                 break
             if not isinstance(report, dict):
                 continue
-            accepted = (None, 0, 200) if report.get("type") == "properties" else (200,)
+            accepted = (None, 0, 200) if report.get("type") in ("properties", "extfilbox") else (200,)
             if report.get("code") in accepted and isinstance(report.get("data"), dict):
                 if report["type"] in ("print", "properties"):
                     # Progress and settings arrive in separate print reports, and properties one at a time.
@@ -1807,13 +1825,22 @@ class KobraLan:
     def refresh(self, needed=None):
         """Read the printer's state. With `needed`, return as soon as those reports are there."""
         types = {"info": "query", "tempature": "query", "fan": "query", "light": "query",
-                 "multiColorBox": "getInfo", "axis": "query", "extfilbox": "query"}
+                 "multiColorBox": "getInfo", "axis": "query", "extfilbox": "reportInfo"}
         for kind, action in types.items():
             self.publish(kind, action, {})
         # The same list as Anycubic Slicer Next. Some firmware does not answer it over LAN.
         self.publish("properties", "read", ["assistant_settings", "hardware_settings", "hotbed_settings",
                                             "option_settings", "head_channel_count", "camera"])
-        self.collect(2.5, lambda _report: (needed or types.keys()) <= self.reports.keys())
+
+        def answered(_report):
+            if needed:
+                return needed <= self.reports.keys()
+            missing = types.keys() - self.reports.keys()
+            # The printer has nothing to say about the Rack while an ACE is connected.
+            boxes = box_entries((self.reports.get("multiColorBox") or {}).get("multi_color_box"))
+            return not missing or missing == {"extfilbox"} and any(map(connected_ace, boxes))
+
+        self.collect(2.5, answered)
         if "info" not in self.reports:
             raise OSError("The printer did not report its LAN status.")
         if needed:
@@ -1964,7 +1991,7 @@ class KobraLan:
         if change["rack"]:
             if boxes:
                 raise ValueError("The Rack can be set when no ACE is connected.")
-            kind, query, data = "extfilbox", "query", payload
+            kind, query, data = "extfilbox", "reportInfo", payload
         else:
             if not any(box["index"] == change["box"] for box in boxes):
                 raise ValueError("The selected ACE is unavailable.")

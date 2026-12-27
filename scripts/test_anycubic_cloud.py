@@ -160,6 +160,31 @@ class TestAnycubicCloud(TestCase):
         self.scope["SLOT_CHANGE_TIMEOUT"] = -1
         self.assertEqual(result([shown]), "ace_requested")
 
+    def test_cloud_reads_the_rack_when_no_ace_is_connected(self):
+        rack = {"type": "PETG", "color": [4, 5, 6], "loaded": 0}
+        for boxes, expected in (([], "PETG"), ([{"id": 0, "status": 1, "slots": [{"index": 0, "type": "PLA"}]}], None)):
+            callbacks, orders = {}, []
+            service = self.state.mqtt_service = MagicMock()
+            service._topic.return_value = "printer/#"
+            service.client.message_callback_add.side_effect = callbacks.__setitem__
+            self.state.mqtt_connected = True
+
+            def http(_method, path, body=None, **_kwargs):
+                if "printer/info" in path:
+                    return {"code": 1, "data": {"id": 7, "device_status": 1, "external_shelves": {"type": None, "color": None}}}
+                order = (body or {}).get("order_id")
+                orders.append(order)
+                answer = {1206: ("multiColorBox", "getInfo", {"multi_color_box": boxes}), 1230: ("extfilbox", "reportInfo", rack)}.get(order)
+                if answer:
+                    kind, action, data = answer
+                    payload = json.dumps({"action": action, "state": "success", "code": 200, "data": data})
+                    callbacks["printer/" + kind + "/#"](None, None, SimpleNamespace(payload=payload, retain=False))
+                return {"code": 1}
+
+            self.scope.update(request_chamber_temperature=Mock(), request_fan_speeds=Mock())
+            result = self.details(http)
+            self.assertEqual((result["status"], result["rack"]["type"], 1230 in orders), ("ok", expected, not boxes))
+
     def test_print_speed_goes_to_the_active_job(self):
         self.api["get_projects"] = Mock(return_value=[{"id": 5, "printer_id": 7, "print_status": 1}])
         result, sent = self.order(lambda body: ("print", {"settings": body["data"]["settings"]}),

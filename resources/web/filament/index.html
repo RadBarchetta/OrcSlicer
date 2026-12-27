@@ -443,7 +443,8 @@ function slotCard(key, printer, slot) {
     const other = slot.type && (key === state.kobra ? entry.kobra_type !== slot.type : baseType(entry.type) !== baseType(slot.type));
     if (other || (slot.type && slot.color && colorDistance(entry.color, slot.color) > 48))
       notes.push(h('div', {class: 'small warn'}, swatchText('The printer has ' + slot.type, slot.color)));
-    else if (!slot.type && !(slot.id === RACK && hasAce(printer)))
+    // The Kobra says nothing about its rack while an ACE is connected, and not always without one.
+    else if (!slot.type && !(slot.id === RACK && key === state.kobra))
       notes.push(h('div', {class: 'small warn'}, 'The printer reports no filament here.'));
   }
   if (spool) {
