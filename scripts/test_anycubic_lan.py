@@ -464,13 +464,13 @@ class TestKobraLan(TestCase):
 
         class Printer(scope["KobraLan"]):
             def publish(self, kind, action, _data):
-                # As on Kobra printers, only "reportInfo" is answered, and only without an ACE.
+                # The Kobra S1 Max (firmware 2.7.2.6) answers only "getInfo", with "reportInfo".
                 if kind != "extfilbox":
                     data = {"info": {"state": "free"}, "multiColorBox": {"multi_color_box": self.boxes},
                             "properties": {"hardware_settings": {}}}.get(kind, {})
                     self.enqueue({"type": kind, "action": action, "code": 200, "data": data})
-                elif action == "reportInfo" and not self.boxes:
-                    self.enqueue({"type": kind, "action": action, "state": "success", "data": {
+                elif action == "getInfo" and not self.boxes:
+                    self.enqueue({"type": kind, "action": action, "state": "success", "code": 200, "data": {
                         "type": "PETG", "color": [4, 5, 6], "loaded": 0, "status_type": -1, "current_status": -1}})
                 return "1"
 
@@ -488,6 +488,11 @@ class TestKobraLan(TestCase):
                 self.assertEqual(kobra.snapshot()["rack"].get("type"), rack)
             self.assertFalse(kobra.waited)
 
+    def test_unknown_rack_material_reads_as_none(self):
+        read = scope["rack_reading"]
+        self.assertEqual(read({"type": "?", "color": [1, 2, 3]}), {"type": None, "color": [1, 2, 3]})
+        self.assertEqual(read({"type": "PLA", "color": [1, 2, 3], "loaded": 0})["type"], "PLA")
+
     def test_slot_change_ends_when_the_printer_shows_it(self):
         from unittest.mock import patch
 
@@ -498,10 +503,10 @@ class TestKobraLan(TestCase):
                 self.sent = [*(self.sent or []), (kind, action, data)]
                 if action == "setInfo" and self.refusal:
                     self.enqueue({"type": kind, "action": action, "code": self.refusal, "msgid": "1"})
-                elif action == "getInfo" and self.shows and not self.refusal:
+                elif kind == "multiColorBox" and action == "getInfo" and self.shows and not self.refusal:
                     # The change itself is never answered, as on the Kobra S1 Max.
                     self.enqueue({"type": kind, "action": action, "code": 200, "data": {"multi_color_box": [self.box(self.shows)]}})
-                elif kind == "extfilbox" and action == "reportInfo":
+                elif kind == "extfilbox" and action == "getInfo":
                     self.enqueue({"type": kind, "action": "reportInfo", "code": 200, "data": {"type": "PLA Silk", "color": [1, 2, 3]}})
                 return "1"
 

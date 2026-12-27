@@ -429,6 +429,11 @@ def rack_spool(detail, live_boxes):
     return shelf if isinstance(shelf, dict) else {}
 
 
+def rack_reading(spool):
+    """The material and color of the Rack. The printer names an unknown material "?"."""
+    return {"type": None if spool.get("type") == "?" else spool.get("type"), "color": spool.get("color")}
+
+
 def print_totals(base):
     duration = str(base.get("print_totaltime") or "").strip()
     hours_minutes = re.fullmatch(r"(\d+)hour(\d+)min", duration)
@@ -1569,7 +1574,7 @@ def dispatch(page, message):
                  heater_limits={heater: heater_limits(detail, heater) for heater in HEATER_FIELDS},
                  motion_ready=motion_idle(detail, printer), nozzle=nozzle_reading,
                  material_boxes=material_boxes(detail, live_boxes),
-                 rack={"type": spool.get("type"), "color": spool.get("color")})
+                 rack=rack_reading(spool))
         except Exception as error:
             post("failed", **(lifetime_totals(printer_id) if action == "schnitt_device_info" else
                               {"detail": str(error)[:200]} if is_speed else {}))
@@ -1825,7 +1830,8 @@ class KobraLan:
     def refresh(self, needed=None):
         """Read the printer's state. With `needed`, return as soon as those reports are there."""
         types = {"info": "query", "tempature": "query", "fan": "query", "light": "query",
-                 "multiColorBox": "getInfo", "axis": "query", "extfilbox": "reportInfo"}
+                 "multiColorBox": "getInfo", "axis": "query",
+                 "extfilbox": "getInfo"}  # Answered as "reportInfo", but that is not a request
         for kind, action in types.items():
             self.publish(kind, action, {})
         # The same list as Anycubic Slicer Next. Some firmware does not answer it over LAN.
@@ -1991,7 +1997,7 @@ class KobraLan:
         if change["rack"]:
             if boxes:
                 raise ValueError("The Rack can be set when no ACE is connected.")
-            kind, query, data = "extfilbox", "reportInfo", payload
+            kind, query, data = "extfilbox", "getInfo", payload
         else:
             if not any(box["index"] == change["box"] for box in boxes):
                 raise ValueError("The selected ACE is unavailable.")
@@ -2007,7 +2013,8 @@ class KobraLan:
             return slot_changed(change, box_entries(values.get("multi_color_box")))
 
         def refused(report):
-            return (report.get("msgid") == request and report.get("type") == kind and
+            # The Rack answers with a message ID of its own.
+            return ((change["rack"] or report.get("msgid") == request) and report.get("type") == kind and
                     (report.get("state") == "failed" or report.get("code") not in (None, 0, 200)))
 
         request = self.publish(kind, "setInfo", data)
@@ -2257,7 +2264,7 @@ def dispatch_lan(page, message):
                 "heater_limits": {heater: [1, limit] for heater, limit in KOBRA_HEATER_MAX.items()},
                 "motion_ready": snapshot["state"] in ("free", "idle"),
                 "control_telemetry": snapshot["readings"], "material_boxes": snapshot["material_boxes"],
-                "rack": {"type": rack.get("type"), "color": rack.get("color")},
+                "rack": rack_reading(rack),
                 "nozzle": snapshot["nozzle"], "coordinates": snapshot["position"], "confirmed": confirmed,
             }
             if api.get("_orc_lan_mode") is mode and page._schnitt_lan_busy is claim:
