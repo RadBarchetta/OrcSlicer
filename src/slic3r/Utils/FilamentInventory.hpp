@@ -59,8 +59,8 @@ struct InventoryPrinter
     std::string                name;
     std::vector<PrinterSlot>   slots;
     std::map<std::string, int> spools; // Slot id -> spool id
-    // Slots that the user set as empty -> the filament that the printer reported then. An ACE keeps the last color and
-    // material of a slot, so its report does not tell that the spool is gone.
+    // Slots that the user set as empty -> the filament that the printer reported then. Meant for spool holders without
+    // a sensor, which keep their last color and material when the spool is gone.
     std::map<std::string, std::string> empty;
 };
 

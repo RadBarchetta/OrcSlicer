@@ -493,6 +493,13 @@ class TestKobraLan(TestCase):
         self.assertEqual(read({"type": "?", "color": [1, 2, 3]}), {"type": None, "color": [1, 2, 3]})
         self.assertEqual(read({"type": "PLA", "color": [1, 2, 3], "loaded": 0})["type"], "PLA")
 
+    def test_slot_without_filament_reads_as_empty(self):
+        slots = [{"index": 0, "type": "PLA", "color": [1, 2, 3], "edit_status": 1},
+                 {"index": 1, "type": "PLA", "color": [1, 2, 3], "edit_status": 2}]
+        boxes = scope["material_boxes"]({}, [{"id": 0, "status": 1, "slots": slots}])
+        self.assertEqual(boxes[0]["slots"], [{"index": 0, "material": "PLA", "color": [1, 2, 3]},
+                                             {"index": 1, "material": None, "color": None}])
+
     def test_slot_change_ends_when_the_printer_shows_it(self):
         from unittest.mock import patch
 

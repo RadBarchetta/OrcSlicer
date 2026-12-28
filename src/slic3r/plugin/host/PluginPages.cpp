@@ -166,12 +166,10 @@ bool PluginPage::on_page_message(const std::string& kind, const nlohmann::json& 
     if (!m_cap)
         return true;
     // About the filament inventory, which the plugin knows nothing of.
-    if (is_embedded_anycubic_page(m_cap->identity()) && data.is_object() && data.value("type", nlohmann::json()) == "orc_slot_empty") {
-        const auto slot    = data.find("slot");
-        auto*      frame   = GUI::wxGetApp().mainframe;
-        auto*      tracker = frame ? frame->filament_tracker() : nullptr;
-        if (tracker && slot != data.end() && slot->is_string())
-            tracker->set_kobra_slot_empty(slot->get<std::string>());
+    if (is_embedded_anycubic_page(m_cap->identity()) && data.is_object() && data.value("type", nlohmann::json()) == "orc_rack_empty") {
+        auto* frame = GUI::wxGetApp().mainframe;
+        if (auto* tracker = frame ? frame->filament_tracker() : nullptr)
+            tracker->set_kobra_rack_empty();
         return true;
     }
 

@@ -236,10 +236,6 @@ std::unique_ptr<MachineObject> read_kobra_filaments(wxWindow* parent)
         return nullptr;
     }
 
-    if (const FilamentTracker* tracker = wxGetApp().mainframe ? wxGetApp().mainframe->filament_tracker() : nullptr)
-        report.trays.erase(std::remove_if(report.trays.begin(), report.trays.end(),
-                                          [tracker](const auto& tray) { return tracker->is_kobra_slot_empty(tray.slot_index); }),
-                           report.trays.end());
     for (auto& tray : report.trays) {
         tray.tray_info_idx = assigned_filament_id(bundle->filaments, tray);
         if (tray.tray_info_idx.empty())

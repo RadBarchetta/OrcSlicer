@@ -1201,11 +1201,9 @@
     });
     command.dataset.materialCommand = '';
   }
-  // Kept by Orc Slicer. The printer has no setting for it, so this works at any time.
+  // Kept by Orc Slicer. The printer has no setting for it, so this works at any time. An ACE notices an empty slot by itself.
   const setEmpty = tileAction(spoolActions, 'Set empty', () => {
-    if (!activeSpool) return;
-    const {box, index} = activeSpool;
-    postNative?.({type: 'orc_slot_empty', slot: slotId(box, index)});
+    postNative?.({type: 'orc_rack_empty'});
     spoolSettings.dialog.close();
   });
   spoolSettings.save.dataset.materialCommand = '';
@@ -1227,6 +1225,7 @@
     if (change.state === 'changed') {
       entry.changing.delete(change.slot);
       const slots = entry.box.slots.filter(slot => slot.index !== change.slot);
+      if (change.rack) entry.box.reported = {type: change.material, color: change.color};
       updateMaterial(entry, {...entry.box, slots: [...slots, {index: change.slot, material: change.material, color: change.color}]});
       return;
     }
@@ -1253,7 +1252,8 @@
   }
   function openSpool(box, index) {
     activeSpool = {box, index};
-    const slot = shownSlot(box, index);
+    const slot = box.slots.find(entry => entry.index === index);
+    setEmpty.hidden = !box.rack;
     setEmpty.disabled = !slot?.material || materialPanels.get(box.index).changing.has(index);
     // A slot can still have a name that the list no longer offers.
     const types = slot?.material && !materialTypes.includes(slot.material) ? [slot.material, ...materialTypes] : materialTypes;
@@ -1306,18 +1306,17 @@
   }
   // The spool assigned to the Rack on the Filament page. It fills in when the printer has nothing for the Rack.
   let assignedRack = null;
+  // Set as empty by the user. The printer keeps the last color and material.
+  let rackEmpty = false;
   function rackBox(rack) {
+    if (rackEmpty) return {rack: true, index: 0, reported: rack, slots: []};
     const reported = rack?.type || !assignedRack ? {...rack, material: rack?.type} : assignedRack;
     return {rack: true, index: 0, reported: rack, slots: [{...reported, index: 0}]};
   }
-  // The slots that the user set as empty. The printer keeps their last color and material.
-  let emptySlots = [];
-  const slotId = (box, index) => box.rack ? '255:0' : box.index + ':' + index;
-  const shownSlot = (box, index) => emptySlots.includes(slotId(box, index)) ? undefined : box.slots.find(slot => slot.index === index);
   function updateMaterial(entry, box) {
     entry.box = box;
     for (const [index, image, label] of entry.spools) {
-      const slot = shownSlot(box, index);
+      const slot = box.slots.find(item => item.index === index);
       const color = slotColor(slot);
       if (image.dataset.color !== (color || '')) {
         image.dataset.color = color || '';
@@ -1476,9 +1475,9 @@
       assignedRack = message.rack && {
         material: message.rack.material, color: message.rack.color.slice(1).match(/../g).map(hex => parseInt(hex, 16))
       };
-      emptySlots = message.empty ?? [];
-      for (const panel of materialPanels.values())
-        updateMaterial(panel, panel.box.rack ? rackBox(panel.box.reported) : panel.box);
+      rackEmpty = message.rack_empty === true;
+      const panel = materialPanels.get(0);
+      if (panel?.box.rack) updateMaterial(panel, rackBox(panel.box.reported));
       setGramsPerMeter(message.grams_per_meter);
       return;
     }

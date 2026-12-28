@@ -155,9 +155,6 @@ std::string base_polymer(const std::string& type)
 
 std::string preset_label(const Preset& preset) { return preset.alias.empty() ? preset.name : preset.alias; }
 
-// Slots count on from one ACE to the next.
-std::string kobra_slot_id(int slot_index) { return std::to_string(slot_index / 4) + ":" + std::to_string(slot_index % 4); }
-
 // The tray of a slot ID, or null. An AMS has numbered trays, and the spool holder is a unit of its own.
 DevAmsTray* ams_tray(MachineObject& machine, const std::string& slot)
 {
@@ -261,7 +258,7 @@ KobraFilamentUpdate parse_kobra_filament_update(const json& message)
         if (filaments != message.end() && filaments->is_array())
             for (const json& filament : *filaments) {
                 const int slot = static_cast<int>(number(filament, "slot", -1));
-                update.started->push_back({slot < 0 ? EXTERNAL_SLOT : kobra_slot_id(slot),
+                update.started->push_back({slot < 0 ? EXTERNAL_SLOT : std::to_string(slot / 4) + ":" + std::to_string(slot % 4),
                                            number(filament, "grams", 0)});
             }
         return update;
@@ -513,14 +510,12 @@ void FilamentTracker::print_sent(const std::string& dev_id)
 
 const FilamentMaterial* FilamentTracker::kobra_material(int slot_index) const
 {
-    return m_inventory.material_in_slot(KOBRA, kobra_slot_id(slot_index));
+    return m_inventory.material_in_slot(KOBRA, std::to_string(slot_index / 4) + ":" + std::to_string(slot_index % 4));
 }
 
-bool FilamentTracker::is_kobra_slot_empty(int slot_index) const { return m_inventory.is_set_empty(KOBRA, kobra_slot_id(slot_index)); }
-
-void FilamentTracker::set_kobra_slot_empty(const std::string& slot)
+void FilamentTracker::set_kobra_rack_empty()
 {
-    on_page_message({{"command", "assign"}, {"printer", KOBRA}, {"slot", slot}, {"spool", 0}, {"empty", true}});
+    on_page_message({{"command", "assign"}, {"printer", KOBRA}, {"slot", EXTERNAL_SLOT}, {"spool", 0}, {"empty", true}});
 }
 
 void FilamentTracker::send(const json& message)
@@ -536,13 +531,9 @@ void FilamentTracker::send_to_kobra_page()
         const std::string type = kobra_material_type(*material);
         rack = {{"material", type.empty() ? material->type : type}, {"color", material->color}};
     }
-    json empty = json::array();
-    if (const InventoryPrinter* printer = m_inventory.printer(KOBRA))
-        for (const auto& [slot, reported] : printer->empty)
-            empty.push_back(slot);
     post_to_kobra_page(json({{"type", "orc_inventory"},
                              {"rack", rack},
-                             {"empty", empty},
+                             {"rack_empty", m_inventory.is_set_empty(KOBRA, EXTERNAL_SLOT)},
                              {"grams_per_meter", m_inventory.grams_per_meter(KOBRA, m_kobra_loaded_slot)}})
                            .dump(-1, ' ', true, json::error_handler_t::replace));
 }
@@ -606,7 +597,7 @@ void FilamentTracker::on_page_message(const json& message)
             m_fill_kobra_rack = false; // Written below, if the user wants that
         if (flag(message, "update_printer") && m_inventory.material_in_slot(printer, slot))
             printer == KOBRA ? write_kobra_slot(slot) : write_ams_slot(printer, slot);
-        // The Kobra has no setting for an empty slot.
+        // The Kobra has no setting for an empty rack.
         if (printer != KOBRA && m_inventory.is_set_empty(printer, slot))
             reset_ams_slot(printer, slot);
     }

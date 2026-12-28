@@ -364,7 +364,7 @@ function assignDialog(key, slot) {
   draw();
   const tell = h('input', {type: 'checkbox', checked: true});
   // The Kobra has no use for its rack while an ACE is connected, and refuses to change it.
-  const canTell = !(slot === RACK && key === state.kobra && hasAce(printer));
+  const canTell = !(slot === EXTERNAL && key === state.kobra && hasAce(printer));
   const dialog = openDialog(`Assign a spool to ${reported?.label ?? slot}`, h('div', {},
     state.spools.some(spool => !spool.archived) ? [search, list] :
       h('p', {}, 'You have no spools yet. ', h('button', {type: 'button', class: 'link', onclick: () => { dialog.close(); spoolDialog(); }}, 'Add a spool')),
@@ -427,8 +427,8 @@ function matches(spool, words) {
   return words.toLowerCase().split(/\s+/).every(word => haystack.includes(word));
 }
 
-const RACK = '255:0';
-const hasAce = printer => printer.slots.some(slot => slot.id !== RACK);
+const EXTERNAL = '255:0'; // The Rack of the Kobra
+const hasAce = printer => printer.slots.some(slot => slot.id !== EXTERNAL);
 
 function slotCard(key, printer, slot) {
   // Set as empty by the user, whatever the printer still has for the slot.
@@ -447,7 +447,7 @@ function slotCard(key, printer, slot) {
     if (other || (slot.type && slot.color && colorDistance(entry.color, slot.color) > 48))
       notes.push(h('div', {class: 'small warn'}, swatchText('The printer has ' + slot.type, slot.color)));
     // The Kobra says nothing about its rack while an ACE is connected, and not always without one.
-    else if (!slot.type && !(slot.id === RACK && key === state.kobra))
+    else if (!slot.type && !(slot.id === EXTERNAL && key === state.kobra))
       notes.push(h('div', {class: 'small warn'}, 'The printer reports no filament here.'));
   }
   if (spool) {
@@ -460,7 +460,8 @@ function slotCard(key, printer, slot) {
   }
   const change = () => assignDialog(key, slot.id);
   const clear = async extra => { const problem = await run({command: 'assign', printer: key, slot: slot.id, spool: 0, ...extra}); if (problem) toast(problem); };
-  const setEmpty = !empty && !changing && (spool || slot.type) && h('button', {class: 'link small', title: 'Show this slot as empty until you assign a spool or the printer reports another one', onclick: () => clear({empty: true})}, 'Set empty');
+  // An ACE and an AMS notice by themselves that the filament is gone. The holder outside of them has no sensor.
+  const setEmpty = /^25[45]:/.test(slot.id) && !empty && !changing && (spool || slot.type) && h('button', {class: 'link small', title: 'Show this slot as empty until you assign a spool or the printer reports another one', onclick: () => clear({empty: true})}, 'Set empty');
   return h('div', {class: inUse ? 'slot in-use' : 'slot'},
     h('div', {class: 'bar small'}, h('span', {class: 'muted grow'}, slot.label), inUse && h('span', {class: 'tag'}, 'Loaded')),
     spool ? [

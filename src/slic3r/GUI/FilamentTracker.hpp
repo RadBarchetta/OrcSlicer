@@ -74,10 +74,8 @@ public:
 
     // The material of the spool that is assigned to a slot of the Kobra, or null.
     const FilamentMaterial* kobra_material(int slot_index) const;
-    // Whether the user set a slot of the Kobra as empty, whatever the printer reports.
-    bool is_kobra_slot_empty(int slot_index) const;
     // "Set empty" on the Device page.
-    void set_kobra_slot_empty(const std::string& slot);
+    void set_kobra_rack_empty();
 
 private:
     void handle_kobra_message(const nlohmann::json& message);
@@ -88,8 +86,8 @@ private:
 
     void send(const nlohmann::json& message);
     void send_state();
-    // What the Device page shows of the inventory: the spool of the rack, the slots that the user set as empty, and the
-    // weight of a meter of the loaded filament.
+    // What the Device page shows of the inventory: the spool of the rack, whether the user set it as empty, and
+    // the weight of a meter of the loaded filament.
     void send_to_kobra_page();
     void send_presets();
     void send_notice(bool ok, const std::string& text);

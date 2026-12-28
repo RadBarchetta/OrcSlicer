@@ -483,7 +483,10 @@ def material_boxes(detail, live_boxes):
             if (not isinstance(color, list) or len(color) != 3 or
                     not all(type(component) is int and 0 <= component <= 255 for component in color)):
                 color = None
-            slots.append({"index": slot.get("index"), "material": slot.get("type"), "color": color})
+            # 2 is a slot without filament, which can still have a type.
+            empty = slot.get("edit_status") == 2
+            slots.append({"index": slot.get("index"), "material": None if empty else slot.get("type"),
+                          "color": None if empty else color})
         sensors = reported if any(type(reported.get(key)) in (int, float) for key in ("temp", "humidity")) else box
         # Workbench cloud detail tracks the active drying cycle. The live box
         # query can report an idle drying block even during an active cycle.
