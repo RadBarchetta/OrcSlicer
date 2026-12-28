@@ -155,6 +155,9 @@ std::string base_polymer(const std::string& type)
 
 std::string preset_label(const Preset& preset) { return preset.alias.empty() ? preset.name : preset.alias; }
 
+// Slots count on from one ACE to the next.
+std::string kobra_slot_id(int slot_index) { return std::to_string(slot_index / 4) + ":" + std::to_string(slot_index % 4); }
+
 // The tray of a slot ID, or null. An AMS has numbered trays, and the spool holder is a unit of its own.
 DevAmsTray* ams_tray(MachineObject& machine, const std::string& slot)
 {
@@ -258,7 +261,7 @@ KobraFilamentUpdate parse_kobra_filament_update(const json& message)
         if (filaments != message.end() && filaments->is_array())
             for (const json& filament : *filaments) {
                 const int slot = static_cast<int>(number(filament, "slot", -1));
-                update.started->push_back({slot < 0 ? EXTERNAL_SLOT : std::to_string(slot / 4) + ":" + std::to_string(slot % 4),
+                update.started->push_back({slot < 0 ? EXTERNAL_SLOT : kobra_slot_id(slot),
                                            number(filament, "grams", 0)});
             }
         return update;
@@ -360,7 +363,9 @@ void FilamentTracker::handle_kobra_message(const json& message)
         const bool gap = m_inventory.has_active_print(KOBRA) && update.loaded_slot == EXTERNAL_SLOT && !m_kobra_loaded_slot.empty() &&
                          m_kobra_loaded_slot != EXTERNAL_SLOT;
         if (!gap) {
-            if (const InventoryPrinter* known = m_inventory.printer(KOBRA); known && !update.has_rack && !update.slots->empty())
+            // A rack that was set as empty stays so when the printer skips a reading.
+            const bool keep_rack = !update.has_rack || (update.slots->back().type.empty() && m_inventory.is_set_empty(KOBRA, EXTERNAL_SLOT));
+            if (const InventoryPrinter* known = m_inventory.printer(KOBRA); known && keep_rack)
                 for (const PrinterSlot& slot : known->slots)
                     if (slot.id == EXTERNAL_SLOT)
                         update.slots->back() = slot;
@@ -453,7 +458,7 @@ bool FilamentTracker::update_slots(MachineObject& machine, const std::string& pr
             }
         }
     for (DevAmsTray& tray : machine.vt_slot)
-        add(tray.id + ":0", _u8L("Spool holder"), tray, true);
+        add(tray.id + ":0", _u8L("External"), tray, true);
     return !slots.empty() && m_inventory.set_printer_slots(printer, machine.get_dev_name(), std::move(slots));
 }
 
@@ -508,7 +513,14 @@ void FilamentTracker::print_sent(const std::string& dev_id)
 
 const FilamentMaterial* FilamentTracker::kobra_material(int slot_index) const
 {
-    return m_inventory.material_in_slot(KOBRA, std::to_string(slot_index / 4) + ":" + std::to_string(slot_index % 4));
+    return m_inventory.material_in_slot(KOBRA, kobra_slot_id(slot_index));
+}
+
+bool FilamentTracker::is_kobra_slot_empty(int slot_index) const { return m_inventory.is_set_empty(KOBRA, kobra_slot_id(slot_index)); }
+
+void FilamentTracker::set_kobra_slot_empty(const std::string& slot)
+{
+    on_page_message({{"command", "assign"}, {"printer", KOBRA}, {"slot", slot}, {"spool", 0}, {"empty", true}});
 }
 
 void FilamentTracker::send(const json& message)
@@ -524,8 +536,13 @@ void FilamentTracker::send_to_kobra_page()
         const std::string type = kobra_material_type(*material);
         rack = {{"material", type.empty() ? material->type : type}, {"color", material->color}};
     }
+    json empty = json::array();
+    if (const InventoryPrinter* printer = m_inventory.printer(KOBRA))
+        for (const auto& [slot, reported] : printer->empty)
+            empty.push_back(slot);
     post_to_kobra_page(json({{"type", "orc_inventory"},
                              {"rack", rack},
+                             {"empty", empty},
                              {"grams_per_meter", m_inventory.grams_per_meter(KOBRA, m_kobra_loaded_slot)}})
                            .dump(-1, ' ', true, json::error_handler_t::replace));
 }
@@ -589,6 +606,9 @@ void FilamentTracker::on_page_message(const json& message)
             m_fill_kobra_rack = false; // Written below, if the user wants that
         if (flag(message, "update_printer") && m_inventory.material_in_slot(printer, slot))
             printer == KOBRA ? write_kobra_slot(slot) : write_ams_slot(printer, slot);
+        // The Kobra has no setting for an empty slot.
+        if (printer != KOBRA && m_inventory.is_set_empty(printer, slot))
+            reset_ams_slot(printer, slot);
     }
     send_state();
 }
@@ -775,6 +795,26 @@ void FilamentTracker::write_ams_slot(const std::string& printer, const std::stri
     m_timer.Start(CHANGE_TICK_MS);
 }
 
+void FilamentTracker::reset_ams_slot(const std::string& printer, const std::string& slot)
+{
+    DeviceManager* devices = wxGetApp().getDeviceManager();
+    MachineObject* machine = devices ? devices->get_my_machine(printer.substr(printer.find(':') + 1)) : nullptr;
+    DevAmsTray*    tray    = machine ? ams_tray(*machine, slot) : nullptr;
+    if (!tray || !machine->is_connected()) {
+        send_notice(false, _u8L("The slot is set as empty here, but the printer is not connected, so it keeps the old color and material."));
+        return;
+    }
+    if (tray->get_filament_type().empty() || DevFilaSystem::IsBBL_Filament(tray->tag_uid))
+        return; // Nothing to take off, or read from the tag of the spool
+    if (machine->is_in_printing()) {
+        send_notice(false, _u8L("The slot is set as empty here, but the printer is printing, so it keeps the old color and material."));
+        return;
+    }
+    // The same as "Reset" in the material settings of the Device page.
+    if (machine->command_ams_filament_settings(std::stoi(slot), std::stoi(slot.substr(slot.find(':') + 1)), "", "", "FFFFFF00", "", 0, 0) < 0)
+        send_notice(false, _u8L("The slot is set as empty here, but the printer did not accept that and keeps the old color and material."));
+}
+
 bool FilamentTracker::finish_slot_changes(const std::string& printer, const std::vector<PrinterSlot>& slots)
 {
     const auto shown = [&](const SlotChange& change) {
@@ -783,6 +823,10 @@ bool FilamentTracker::finish_slot_changes(const std::string& printer, const std:
         const auto slot = std::find_if(slots.begin(), slots.end(), [&](const PrinterSlot& candidate) { return candidate.id == change.slot; });
         return slot != slots.end() && boost::iequals(slot->color, change.color) && (slot->type == change.type || reports_filament(change));
     };
+    // A slot can get the filament back that it had when it was set as empty.
+    for (const SlotChange& change : m_changes)
+        if (shown(change))
+            m_inventory.clear_set_empty(printer, change.slot);
     const auto done = std::remove_if(m_changes.begin(), m_changes.end(), shown);
     if (done == m_changes.end())
         return false;

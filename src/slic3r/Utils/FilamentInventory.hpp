@@ -59,6 +59,9 @@ struct InventoryPrinter
     std::string                name;
     std::vector<PrinterSlot>   slots;
     std::map<std::string, int> spools; // Slot id -> spool id
+    // Slots that the user set as empty -> the filament that the printer reported then. An ACE keeps the last color and
+    // material of a slot, so its report does not tell that the spool is gone.
+    std::map<std::string, std::string> empty;
 };
 
 // Filament a print takes from one slot, according to the slicer.
@@ -133,6 +136,11 @@ public:
 
     // What a printer reports about its slots. Returns whether anything changed.
     bool set_printer_slots(const std::string& printer, const std::string& name, std::vector<PrinterSlot> slots);
+
+    // Whether the user set the slot as empty. That ends when a spool is assigned or the printer reports another filament.
+    bool is_set_empty(const std::string& printer, const std::string& slot) const;
+    // Ends it for a slot that was given a color and material. Returns whether anything changed.
+    bool clear_set_empty(const std::string& printer, const std::string& slot);
 
     void start_print(const std::string& printer, const std::string& file, std::vector<PlannedFilament> plan, std::int64_t now);
     // Returns whether anything changed.

@@ -274,6 +274,49 @@ TEST_CASE("A spool is in one slot at a time", "[FilamentInventory]")
     CHECK_FALSE(supply.inventory.material_in_slot(KOBRA, "0:1"));
 }
 
+TEST_CASE("A slot can be set as empty", "[FilamentInventory]")
+{
+    Supply     supply;
+    const int  spool     = supply.add_spool("0:0");
+    const json set_empty = {{"command", "assign"}, {"printer", KOBRA}, {"slot", "0:0"}, {"spool", 0}, {"empty", true}};
+    const auto report    = [&](const std::string& type, const std::string& color) {
+        supply.inventory.set_printer_slots(KOBRA, "", {{"0:0", "ACE 1 · Slot 1", type, color}});
+        return supply.inventory.is_set_empty(KOBRA, "0:0");
+    };
+    CHECK_FALSE(supply.inventory.is_set_empty(KOBRA, "0:0"));
+    supply.run(set_empty);
+    CHECK(supply.inventory.material_in_slot(KOBRA, "0:0") == nullptr);
+    CHECK(FilamentInventory(supply.file.string()).is_set_empty(KOBRA, "0:0"));
+
+    SECTION("It stays so while the printer reports the filament from before")
+    {
+        CHECK(report("PLA", "#112233"));
+        supply.inventory.set_printer_slots(KOBRA, "", {{"255:0", "Rack", "", ""}});
+        CHECK(report("PLA", "#112233"));
+    }
+    SECTION("Another filament ends it")
+    {
+        CHECK_FALSE(report("PLA", "#445566"));
+        CHECK_FALSE(report("PLA", "#112233"));
+    }
+    SECTION("The same filament ends it once the printer reported none")
+    {
+        CHECK(report("", "#FFFFFF"));
+        CHECK_FALSE(report("PLA", "#112233"));
+    }
+    SECTION("Assigning a spool ends it")
+    {
+        supply.run({{"command", "assign"}, {"printer", KOBRA}, {"slot", "0:0"}, {"spool", spool}});
+        CHECK_FALSE(supply.inventory.is_set_empty(KOBRA, "0:0"));
+    }
+    SECTION("Setting the slot on the printer ends it")
+    {
+        CHECK(supply.inventory.clear_set_empty(KOBRA, "0:0"));
+        CHECK_FALSE(supply.inventory.clear_set_empty(KOBRA, "0:0"));
+        CHECK_FALSE(report("PLA", "#112233"));
+    }
+}
+
 TEST_CASE("A meter of filament weighs what its material says", "[FilamentInventory]")
 {
     Supply supply;

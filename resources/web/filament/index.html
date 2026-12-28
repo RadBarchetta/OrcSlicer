@@ -431,6 +431,9 @@ const RACK = '255:0';
 const hasAce = printer => printer.slots.some(slot => slot.id !== RACK);
 
 function slotCard(key, printer, slot) {
+  // Set as empty by the user, whatever the printer still has for the slot.
+  const empty = slot.id in (printer.empty ?? {});
+  if (empty) slot = {...slot, type: '', color: ''};
   const spool = spoolById(printer.spools[slot.id]);
   const entry = material(spool);
   const print = state.prints[key];
@@ -456,6 +459,8 @@ function slotCard(key, printer, slot) {
     }
   }
   const change = () => assignDialog(key, slot.id);
+  const clear = async extra => { const problem = await run({command: 'assign', printer: key, slot: slot.id, spool: 0, ...extra}); if (problem) toast(problem); };
+  const setEmpty = !empty && !changing && (spool || slot.type) && h('button', {class: 'link small', title: 'Show this slot as empty until you assign a spool or the printer reports another one', onclick: () => clear({empty: true})}, 'Set empty');
   return h('div', {class: inUse ? 'slot in-use' : 'slot'},
     h('div', {class: 'bar small'}, h('span', {class: 'muted grow'}, slot.label), inUse && h('span', {class: 'tag'}, 'Loaded')),
     spool ? [
@@ -465,12 +470,12 @@ function slotCard(key, printer, slot) {
       h('div', {class: isLow(spool) ? 'small warn' : 'small'}, `${amount(spool.remaining, entry)} left`, isLow(spool) && ', running low'),
       ...notes,
       h('div', {class: 'actions'}, h('button', {class: 'link small', onclick: change}, 'Change spool'),
-        h('button', {class: 'link small', onclick: async () => { const problem = await run({command: 'assign', printer: key, slot: slot.id, spool: 0}); if (problem) toast(problem); }}, 'Remove')),
+        h('button', {class: 'link small', onclick: () => clear()}, 'Remove'), setEmpty),
     ] : [
       h('div', {class: 'bar', style: 'flex-wrap:nowrap'}, swatch(slot.color), h('span', {}, slot.type || 'Empty')),
       h('div', {class: 'small muted'}, slot.type ? 'No spool assigned, so its usage is not subtracted.' : 'No spool assigned.'),
       ...notes,
-      h('div', {class: 'actions'}, h('button', {class: 'link small', onclick: change}, 'Assign spool')),
+      h('div', {class: 'actions'}, h('button', {class: 'link small', onclick: change}, 'Assign spool'), setEmpty),
     ]);
 }
 const swatchText = (label, color) => h('span', {class: 'bar', style: 'gap:6px;display:inline-flex'}, label, color && swatch(color));

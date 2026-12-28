@@ -1201,6 +1201,13 @@
     });
     command.dataset.materialCommand = '';
   }
+  // Kept by Orc Slicer. The printer has no setting for it, so this works at any time.
+  const setEmpty = tileAction(spoolActions, 'Set empty', () => {
+    if (!activeSpool) return;
+    const {box, index} = activeSpool;
+    postNative?.({type: 'orc_slot_empty', slot: slotId(box, index)});
+    spoolSettings.dialog.close();
+  });
   spoolSettings.save.dataset.materialCommand = '';
   spoolSettings.form.addEventListener('submit', event => {
     event.preventDefault();
@@ -1246,7 +1253,8 @@
   }
   function openSpool(box, index) {
     activeSpool = {box, index};
-    const slot = box.slots.find(entry => entry.index === index);
+    const slot = shownSlot(box, index);
+    setEmpty.disabled = !slot?.material || materialPanels.get(box.index).changing.has(index);
     // A slot can still have a name that the list no longer offers.
     const types = slot?.material && !materialTypes.includes(slot.material) ? [slot.material, ...materialTypes] : materialTypes;
     materialSelect.replaceChildren(...types.map(type => new Option(type, type)));
@@ -1302,10 +1310,14 @@
     const reported = rack?.type || !assignedRack ? {...rack, material: rack?.type} : assignedRack;
     return {rack: true, index: 0, reported: rack, slots: [{...reported, index: 0}]};
   }
+  // The slots that the user set as empty. The printer keeps their last color and material.
+  let emptySlots = [];
+  const slotId = (box, index) => box.rack ? '255:0' : box.index + ':' + index;
+  const shownSlot = (box, index) => emptySlots.includes(slotId(box, index)) ? undefined : box.slots.find(slot => slot.index === index);
   function updateMaterial(entry, box) {
     entry.box = box;
     for (const [index, image, label] of entry.spools) {
-      const slot = box.slots.find(item => item.index === index);
+      const slot = shownSlot(box, index);
       const color = slotColor(slot);
       if (image.dataset.color !== (color || '')) {
         image.dataset.color = color || '';
@@ -1464,8 +1476,9 @@
       assignedRack = message.rack && {
         material: message.rack.material, color: message.rack.color.slice(1).match(/../g).map(hex => parseInt(hex, 16))
       };
-      const panel = materialPanels.get(0);
-      if (panel?.box.rack) updateMaterial(panel, rackBox(panel.box.reported));
+      emptySlots = message.empty ?? [];
+      for (const panel of materialPanels.values())
+        updateMaterial(panel, panel.box.rack ? rackBox(panel.box.reported) : panel.box);
       setGramsPerMeter(message.grams_per_meter);
       return;
     }

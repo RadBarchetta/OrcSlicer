@@ -32,6 +32,12 @@ A spool is in one slot at a time. Assigning a spool that is in use is refused un
 when its printer no longer has that slot, since the user could not clear it. Spools of one material are told apart by a
 number, which stays with the spool because it may be written on it. It is shown only when a material has several spools.
 
+An ACE keeps the last color and material of a slot, so its report does not tell that a spool is gone. The user can
+therefore set a slot as empty. The inventory remembers what the printer reported at that moment, and shows the slot as
+empty until a spool is assigned, the slot is set on the Device page, or the printer reports another filament. The Kobra
+has no setting for an empty slot and keeps its old values on its own screen. A Bambu slot is reset, unless it is printing
+or reads the tag of a Bambu spool.
+
 ## Changing a slot on the printer
 
 A printer accepts only names from its own list, so the inventory translates a material:
@@ -68,7 +74,7 @@ shown on the Device page state both.
 ## Filament sync
 
 When the filaments of the ACE are synced to the project, the preset of the assigned spool is preferred over the
-generic preset for its material, provided the printer still reports the same material.
+generic preset for its material, provided the printer still reports the same material. Slots that the user set as empty are left out.
 
 ## Material search
 

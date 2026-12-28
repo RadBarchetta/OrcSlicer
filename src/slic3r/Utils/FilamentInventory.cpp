@@ -199,6 +199,9 @@ std::pair<std::int64_t, std::uint64_t> file_stamp(const std::string& path)
 
 } // namespace
 
+// What a printer says is in a slot, to notice when that changes. Empty when it reports no filament.
+static std::string reported_filament(const PrinterSlot& slot) { return slot.type.empty() ? std::string() : slot.type + " " + slot.color; }
+
 FilamentInventory::FilamentInventory(std::string path) : m_path(std::move(path)) { load(); }
 
 void FilamentInventory::load()
@@ -262,6 +265,9 @@ void FilamentInventory::parse(const json& data)
         for (const auto& [slot, spool] : object_or_empty(j, "spools").items())
             if (spool.is_number_integer() && find_spool(spool.get<int>()))
                 printer.spools[slot] = spool.get<int>();
+        for (const auto& [slot, reported] : object_or_empty(j, "empty").items())
+            if (reported.is_string())
+                printer.empty[slot] = reported.get<std::string>();
         m_printers[key] = std::move(printer);
     }
     for (const auto& [key, j] : object_or_empty(data, "prints").items())
@@ -288,7 +294,8 @@ json FilamentInventory::data() const
     for (const FilamentSpool& spool : m_spools)
         spools.push_back(to_json(spool));
     for (const auto& [key, printer] : m_printers)
-        printers[key] = {{"name", printer.name}, {"slots", to_json(printer.slots)}, {"spools", json(printer.spools)}};
+        printers[key] = {{"name", printer.name}, {"slots", to_json(printer.slots)}, {"spools", json(printer.spools)},
+                         {"empty", json(printer.empty)}};
     for (const auto& [key, print] : m_prints)
         prints[key] = to_json(print);
     for (const UsageEntry& entry : m_history)
@@ -395,6 +402,22 @@ const FilamentMaterial* FilamentInventory::material(int id) const
 {
     const auto it = std::find_if(m_materials.begin(), m_materials.end(), [id](const auto& candidate) { return candidate.id == id; });
     return it == m_materials.end() ? nullptr : &*it;
+}
+
+bool FilamentInventory::is_set_empty(const std::string& printer, const std::string& slot) const
+{
+    const auto it = m_printers.find(printer);
+    return it != m_printers.end() && it->second.empty.count(slot) != 0;
+}
+
+bool FilamentInventory::clear_set_empty(const std::string& printer, const std::string& slot)
+{
+    if (!is_set_empty(printer, slot))
+        return false;
+    reload_if_changed();
+    m_printers[printer].empty.erase(slot);
+    save();
+    return true;
 }
 
 const InventoryPrinter* FilamentInventory::printer(const std::string& key) const
@@ -550,6 +573,11 @@ std::string FilamentInventory::assign(const json& command)
         return "This printer slot no longer exists.";
     if (id == 0) {
         printer->second.spools.erase(slot);
+        if (value_or(command, "empty", false)) {
+            const auto& slots = printer->second.slots;
+            const auto  known = std::find_if(slots.begin(), slots.end(), [&](const PrinterSlot& place) { return place.id == slot; });
+            printer->second.empty[slot] = known == slots.end() ? std::string() : reported_filament(*known);
+        }
         return {};
     }
     FilamentSpool* spool = find_spool(id);
@@ -563,6 +591,7 @@ std::string FilamentInventory::assign(const json& command)
         }
     unassign(id); // It can still be in a slot that its printer no longer has
     printer->second.spools[slot] = id;
+    printer->second.empty.erase(slot);
 
     // Usage of the running print from before the spool was chosen belongs to it.
     const auto print = m_prints.find(key);
@@ -634,6 +663,16 @@ bool FilamentInventory::set_printer_slots(const std::string& key, const std::str
     if (!name.empty() || printer.name.empty())
         printer.name = name.empty() ? key : name;
     printer.slots = std::move(slots);
+    for (const PrinterSlot& slot : printer.slots) {
+        const auto        empty    = printer.empty.find(slot.id);
+        const std::string filament = reported_filament(slot);
+        if (empty == printer.empty.end() || empty->second == filament)
+            continue;
+        if (filament.empty())
+            empty->second.clear(); // From now on any filament is a new one
+        else
+            printer.empty.erase(empty);
+    }
     save();
     return true;
 }
