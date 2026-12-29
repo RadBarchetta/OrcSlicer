@@ -1532,7 +1532,8 @@ ShowType SelectMachineDialog::get_filament_mapping_show_type(MachineObject* obj_
     try {
         const auto& full_config = wxGetApp().preset_bundle->full_config();
         size_t total_ext_count = full_config.option<ConfigOptionFloats>("nozzle_diameter")->values.size();
-        if (total_ext_count < 2) {
+        if (total_ext_count < 2 ||
+            (obj_ && obj_->GetExtderSystem()->GetTotalExtderCount() == 1)) {
             return ShowType::RIGHT;
         }
 
@@ -4850,6 +4851,20 @@ void SelectMachineDialog::update_show_status(MachineObject* obj_)
         return;
     }
 
+    // Orca: Creality K-series agents publish their first status only when asked, and
+    // MachineObject::is_info_ready() counts those status pushes, so the request has to
+    // come before the readiness wait -- otherwise the dialog times out on a healthy printer.
+    if (m_pull_filament_pending && agent->needs_status_pull_before_ready()) {
+        m_pull_filament_pending = false;
+        if (agent->get_filament_sync_mode() == FilamentSyncMode::pull) {
+            wxBusyCursor busy;
+            if (agent->fetch_filament_info(obj_->get_dev_id())) {
+                m_ams_mapping_result.clear();
+                m_check_flag = false;
+            }
+        }
+    }
+
     if (!obj_->is_info_ready()) {
         if (is_timeout()) {
             m_ams_mapping_result.clear();
@@ -4978,7 +4993,8 @@ void SelectMachineDialog::update_show_status(MachineObject* obj_)
     // shows the actual count.
     int max_color = obj_->get_max_filament_color_count();
     if (max_color < 16) max_color = 16;
-    if (wxGetApp().preset_bundle->filament_presets.size() > (size_t)max_color && m_print_type != PrintFromType::FROM_SDCARD_VIEW) {
+    // Slicing resolves mixed colors to their source filaments. Only physical spools use printer slots.
+    if (m_print_type != PrintFromType::FROM_SDCARD_VIEW && wxGetApp().preset_bundle->num_physical_filaments() > static_cast<size_t>(max_color)) {
         if (!obj_->is_enable_ams_np && !obj_->is_enable_np)
         {
             show_status(PrintDialogStatus::PrintStatusColorQuantityExceed, {wxString::Format("%d", max_color)});
