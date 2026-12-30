@@ -131,12 +131,12 @@ const grams = value => {
   value = Math.max(0, value);
   return (value < 10 ? value.toFixed(1) : Math.round(value).toLocaleString()) + ' g';
 };
-// The length of a weight, which is what the Anycubic printer reports.
-const meters = (value, entry) => {
-  const length = Math.max(0, value) / (entry.density * Math.PI * (entry.diameter / 2) ** 2);
-  return (length < 10 ? length.toFixed(1) : Math.round(length).toLocaleString()) + ' m';
-};
-const amount = (value, entry) => entry ? `${grams(value)} (${meters(value, entry)})` : grams(value);
+// The length of a weight, by the numbers of the filament preset that the slicer uses, if there is one.
+const lengthOf = (value, entry) =>
+  Math.max(0, value) / ((entry.profile?.density || entry.density) * Math.PI * ((entry.profile?.diameter || entry.diameter) / 2) ** 2);
+// The printer or the slicer may know the length itself.
+const amount = (value, entry, length = entry && lengthOf(value, entry)) =>
+  grams(value) + (length === undefined ? '' : ` (${length < 10 ? length.toFixed(1) : Math.round(length).toLocaleString()} m)`);
 const material = spool => state.materials.find(entry => entry.id === spool?.material);
 const spoolById = id => state.spools.find(entry => entry.id === id);
 const title = entry => entry ? [entry.manufacturer, entry.name].filter(Boolean).join(' ') : 'Unknown material';
@@ -200,6 +200,21 @@ const number = (value, props) => h('input', {type: 'number', step: 'any', min: 0
 const read = input => input.value.trim() === '' ? 0 : Number(input.value);
 const rounded = value => Math.round(value * 10) / 10;
 
+// What a material says differently than the filament preset chosen for it, by field.
+function profileDifferences(values, profile) {
+  const found = {};
+  const usage = " This affects the usage amounts, which use the profile's value.";
+  const range = (low, high) => low === high ? `The profile uses ${low} °C.` : `Outside the profile's range of ${low} to ${high} °C.`;
+  const outside = (value, low, high) => value > 0 && high > 0 && (value < low || value > high);
+  const same = (a, b) => (a || '').replace(/\s/g, '').toUpperCase() === (b || '').replace(/\s/g, '').toUpperCase();
+  if (profile.type && values.type && !same(values.type, profile.type)) found.type = `The profile is for ${profile.type}.`;
+  if (profile.density > 0 && Math.abs(values.density - profile.density) > 0.0005) found.density = `The profile has ${profile.density} g/cm³.` + usage;
+  if (profile.diameter > 0 && Math.abs(values.diameter - profile.diameter) > 0.0005) found.diameter = `The profile has ${profile.diameter} mm.` + usage;
+  if (outside(values.nozzle_temp, profile.nozzle_low, profile.nozzle_high)) found.nozzle_temp = range(profile.nozzle_low, profile.nozzle_high);
+  if (outside(values.bed_temp, profile.bed_low, profile.bed_high)) found.bed_temp = range(profile.bed_low, profile.bed_high);
+  return found;
+}
+
 function materialDialog(entry, onsaved) {
   const m = {type: 'PLA', color: '#808080', diameter: 1.75, density: 1.24, net_weight: 1000, ...entry};
   const inputs = {
@@ -218,7 +233,23 @@ function materialDialog(entry, onsaved) {
   inputs.type.addEventListener('change', () => {
     const usual = DENSITY[baseType(inputs.type.value)];
     if (!densityEdited && usual) inputs.density.value = usual;
+    checkProfile();
   });
+
+  const flags = Object.fromEntries(['type', 'density', 'diameter', 'nozzle_temp', 'bed_temp'].map(key => [key, h('span', {class: 'warn'})]));
+  const presetNote = h('span', {role: 'status'});
+  checkProfile = () => {
+    const name = inputs.preset.value.trim();
+    const profile = Object.hasOwn(profiles, name) ? profiles[name] : null;
+    const values = Object.fromEntries(Object.keys(flags).map(key => [key, numeric.includes(key) ? read(inputs[key]) : inputs[key].value]));
+    const differences = profile ? profileDifferences(values, profile) : {};
+    for (const [key, flag] of Object.entries(flags)) flag.textContent = differences[key] ?? '';
+    const count = Object.keys(differences).length;
+    presetNote.className = count ? 'warn' : '';
+    presetNote.textContent = !name ? '' : !profile ? 'No filament preset in use has this name. ' :
+      count ? `${count} ${count === 1 ? 'value differs' : 'values differ'} from this profile, see the notes at the fields. ` : 'The values match this profile. ';
+  };
+  for (const key of [...Object.keys(flags), 'preset']) inputs[key].addEventListener('input', () => checkProfile());
 
   const results = h('div', {class: 'results'});
   const search = text('', {type: 'search', placeholder: 'For example: Polymaker PolyLite PLA teal'});
@@ -242,6 +273,7 @@ function materialDialog(entry, onsaved) {
         if (found[key] !== undefined) inputs[key].value = found[key];
         else if (['spool_weight', 'nozzle_temp', 'bed_temp'].includes(key)) inputs[key].value = '';
       densityEdited = true;
+      checkProfile();
       results.replaceChildren(h('div', {class: 'small muted'}, 'Filled in below. Check it against the label of your spool.'));
     }}, swatch(found.color), h('span', {class: 'grow'}, title(found)),
         h('span', {class: 'muted small'}, `${found.type} · ${found.diameter ?? '?'} mm · ${found.net_weight ? found.net_weight + ' g' : ''}`))));
@@ -254,12 +286,12 @@ function materialDialog(entry, onsaved) {
       h('button', {type: 'button', class: 'link small', onclick: () => send({command: 'open_3d_filament_profiles'})}, 'Look it up on 3D Filament Profiles in your browser')),
     h('div', {class: 'form'},
       field('Manufacturer', inputs.manufacturer), field('Name', inputs.name),
-      field('Material type', inputs.type), field('Color', inputs.color),
+      field('Material type', inputs.type, {hint: flags.type}), field('Color', inputs.color),
       field('Filament on a new spool (g)', inputs.net_weight), field('Empty spool weight (g)', inputs.spool_weight, {hint: 'Lets you update a spool by weighing it.'}),
-      field('Density (g/cm³)', inputs.density), field('Diameter (mm)', inputs.diameter),
-      field('Nozzle temperature (°C)', inputs.nozzle_temp), field('Bed temperature (°C)', inputs.bed_temp),
+      field('Density (g/cm³)', inputs.density, {hint: flags.density}), field('Diameter (mm)', inputs.diameter, {hint: flags.diameter}),
+      field('Nozzle temperature (°C)', inputs.nozzle_temp, {hint: flags.nozzle_temp}), field('Bed temperature (°C)', inputs.bed_temp, {hint: flags.bed_temp}),
       field('Price of a new spool', inputs.price),
-      field('Filament preset', inputs.preset, {hint: 'Used when you sync filaments from the ACE, and for the slots of a Bambu printer.'}),
+      field('Filament preset', inputs.preset, {hint: [presetNote, 'Used when you sync filaments from the ACE, for the slots of a Bambu printer, and to convert between grams and meters.']}),
       field('Material name on the ACE', inputs.ace_type, {hint: m.kobra_type && !m.ace_type ? `Automatic uses ${m.kobra_type}.` : 'Automatic picks the closest name that the Anycubic printer knows.'}),
       field('Notes', inputs.notes, {wide: true}))),
   {action: 'Save material', onsubmit: async () => {
@@ -271,9 +303,12 @@ function materialDialog(entry, onsaved) {
     if (!problem) onsaved?.();
     return problem;
   }});
+  checkProfile();
+  send({command: 'presets'}); // They may have changed since the page was opened
   if (!m.id) search.focus();
 }
-let showCatalog = null;
+let showCatalog = null, checkProfile = null;
+let profiles = {}; // Filament preset name -> what it says about the filament
 
 function spoolDialog(spool) {
   if (!state.materials.length) return materialDialog({}, () => afterState(() => spoolDialog()));
@@ -455,7 +490,7 @@ function slotCard(key, printer, slot) {
     if (planned) {
       const used = print.lines.filter(line => line.slot === slot.id).reduce((sum, line) => sum + line.grams, 0);
       if (planned.grams - used > spool.remaining)
-        notes.push(h('div', {class: 'small bad'}, `This print still needs ${amount(planned.grams - used, entry)}.`));
+        notes.push(h('div', {class: 'small bad'}, `This print still needs ${amount(planned.grams - used, entry, planned.meters ? planned.meters * (planned.grams - used) / planned.grams : undefined)}.`));
     }
   }
   const change = () => assignDialog(key, slot.id);
@@ -577,7 +612,7 @@ function historyView() {
           h('td', {}, index ? '' : [entry.file || (entry.result === 'manual' ? 'Manual entry' : 'Unnamed print'), h('div', {class: 'small muted'}, [printer?.name, results[entry.result]].filter(Boolean).join(' · '),
             entry.estimated && h('span', {class: 'warn', title: 'Orc Slicer did not see the end of this print, so the amount is an estimate.'}, ' · Estimated'))]),
           h('td', {}, line.spool ? h('div', {class: 'cell'}, swatch(material(spool)?.color), spool ? spoolTitle(spool) : line.spool_name) : h('span', {class: 'warn'}, `No spool (${printer && line.slot ? slotLabel(printer, line.slot) : 'unknown slot'})`)),
-          h('td', {class: 'num'}, amount(line.grams, material(spool))),
+          h('td', {class: 'num'}, amount(line.grams, material(spool), line.meters || undefined)),
           h('td', {class: 'actions'}, h('button', {class: 'link', onclick: () => usageDialog(entry, index)}, line.spool ? 'Correct' : 'Choose spool')));
       }))))));
 }
@@ -612,7 +647,11 @@ window.orca?.onMessage(message => {
   } else if (message.type === 'result') {
     waiting.get(message.request)?.(message.error);
     waiting.delete(message.request);
-  } else if (message.type === 'presets') options('presets', message.names);
+  } else if (message.type === 'presets') {
+    profiles = message.profiles;
+    options('presets', Object.keys(profiles));
+    checkProfile?.();
+  }
   else if (message.type === 'notice') toast(message.text);
   else if (message.type === 'catalog') showCatalog?.(message);
 });

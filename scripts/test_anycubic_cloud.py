@@ -70,7 +70,7 @@ class TestAnycubicCloud(TestCase):
         page = SimpleNamespace(post_message=Mock())
         self.api["_orc_page"] = page
         self.api["_upload_gcode_common"] = Mock(return_value={"file_id": 31, "name": NAME, "size": 9})
-        self.api["upload_gcode_bytes"](b"; filament used [g] = 4.00, 6.50\n", NAME)
+        self.api["upload_gcode_bytes"](b"; filament used [mm] = 1300, 2100\n; filament used [g] = 4.00, 6.50\n", NAME)
         self.state.printer["model"] = "Anycubic Kobra S1 Max"
         slots = [{"index": index, "type": "PLA", "color": [index, 0, 0]} for index in range(4)]
         paints = [{"paint_index": index, "paint_color": [3 - index, 0, 0], "material_type": "PLA", "filament_used": 1}
@@ -90,7 +90,7 @@ class TestAnycubicCloud(TestCase):
         self.api["select_printer_by_id"] = lambda _id: self.state.printer
         self.assertEqual(self.api["start_print"](31, 7)[0], True)
         self.assertEqual(page.post_message.call_args.args[0]["filaments"],
-                         [{"slot": 3, "grams": 4.0}, {"slot": 2, "grams": 6.5}])
+                         [{"slot": 3, "grams": 4.0, "meters": 1.3}, {"slot": 2, "grams": 6.5, "meters": 2.1}])
 
     def test_refused_ace_order_does_not_hide_the_totals(self):
         def http(_method, path, *_args, **_kwargs):

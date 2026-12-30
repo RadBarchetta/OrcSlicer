@@ -9,8 +9,9 @@
 #include <cstdint>
 #include <ctime>
 #include <exception>
+#include <map>
 #include <memory>
-#include <set>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -166,6 +167,28 @@ DevAmsTray* ams_tray(MachineObject& machine, const std::string& slot)
     return system && slot.find(':') != std::string::npos ? system->GetAmsTray(unit, slot.substr(slot.find(':') + 1)) : nullptr;
 }
 
+// The presets that the user can choose, by the name that is shown for them. Of the ones that share a name for different
+// printers, one for the current printer counts.
+std::map<std::string, const Preset*> visible_presets()
+{
+    std::map<std::string, const Preset*> presets;
+    if (const PresetBundle* bundle = wxGetApp().preset_bundle)
+        for (const Preset& preset : bundle->filaments.get_presets())
+            if (preset.is_visible && !preset.is_default)
+                if (const auto [known, added] = presets.emplace(preset_label(preset), &preset); !added && preset.is_compatible && !known->second->is_compatible)
+                    known->second = &preset;
+    return presets;
+}
+
+std::optional<FilamentProfile> profile_of_preset(const std::string& name)
+{
+    const auto presets = visible_presets();
+    auto       it      = presets.find(name);
+    if (it == presets.end())
+        it = std::find_if(presets.begin(), presets.end(), [&name](const auto& preset) { return preset.second->name == name; });
+    return it == presets.end() ? std::nullopt : std::make_optional(filament_profile(it->second->config));
+}
+
 FilamentTracker* tracker()
 {
     return wxTheApp && !wxGetApp().is_closing() && wxGetApp().mainframe ? wxGetApp().mainframe->filament_tracker() : nullptr;
@@ -206,6 +229,34 @@ std::string kobra_material_type(const FilamentMaterial& material)
         return name.find("CF") == std::string::npos ? "PA" : name.rfind("PAHT", 0) == 0 ? "PAHT-CF" : "PA6-CF";
     const std::string base = base_polymer(material.type);
     return base == "PLA" || base == "PETG" || base == "ABS" || base == "ASA" || base == "TPU" || base == "PC" || base == "PVA" ? base : "";
+}
+
+FilamentProfile filament_profile(const DynamicPrintConfig& config)
+{
+    const auto decimal = [&config](const char* key) {
+        const auto* option = config.option<ConfigOptionFloats>(key);
+        return option && !option->values.empty() ? option->values.front() : 0.;
+    };
+    const auto whole = [&config](const std::string& key) {
+        const auto* option = config.option<ConfigOptionInts>(key);
+        return option && !option->values.empty() ? option->values.front() : 0;
+    };
+    FilamentProfile profile;
+    if (const auto* type = config.option<ConfigOptionStrings>("filament_type"); type && !type->values.empty())
+        profile.type = type->values.front();
+    profile.density     = decimal("filament_density");
+    profile.diameter    = decimal("filament_diameter");
+    profile.nozzle_low  = whole("nozzle_temperature_range_low");
+    profile.nozzle_high = whole("nozzle_temperature_range_high");
+    // 0 marks a plate that the filament can't use.
+    for (const std::string plate : {"supertack_plate_temp", "cool_plate_temp", "textured_cool_plate_temp", "eng_plate_temp", "hot_plate_temp",
+                                    "textured_plate_temp"})
+        for (const int temperature : {whole(plate), whole(plate + "_initial_layer")})
+            if (temperature > 0) {
+                profile.bed_low  = profile.bed_low > 0 ? std::min(profile.bed_low, temperature) : temperature;
+                profile.bed_high = std::max(profile.bed_high, temperature);
+            }
+    return profile;
 }
 
 int choose_ams_preset(const std::vector<AmsPreset>& presets, const FilamentMaterial& material)
@@ -259,7 +310,7 @@ KobraFilamentUpdate parse_kobra_filament_update(const json& message)
             for (const json& filament : *filaments) {
                 const int slot = static_cast<int>(number(filament, "slot", -1));
                 update.started->push_back({slot < 0 ? EXTERNAL_SLOT : std::to_string(slot / 4) + ":" + std::to_string(slot % 4),
-                                           number(filament, "grams", 0)});
+                                           number(filament, "grams", 0), number(filament, "meters", 0)});
             }
         return update;
     }
@@ -325,7 +376,7 @@ KobraFilamentUpdate parse_kobra_filament_update(const json& message)
 }
 
 FilamentTracker::FilamentTracker()
-    : m_inventory((boost::filesystem::path(data_dir()) / "filament_inventory.json").string()), m_timer(this)
+    : m_inventory((boost::filesystem::path(data_dir()) / "filament_inventory.json").string(), profile_of_preset), m_timer(this)
 {
     Bind(wxEVT_TIMER, &FilamentTracker::on_timer, this, m_timer.GetId());
     m_timer.Start(TICK_MS);
@@ -549,8 +600,11 @@ void FilamentTracker::send_state()
     state["loaded"]    = {{KOBRA, m_kobra_loaded_slot}};
     state["ace_types"] = kobra_materials();
     for (json& material : state["materials"])
-        if (const FilamentMaterial* known = m_inventory.material(material["id"]))
+        if (const FilamentMaterial* known = m_inventory.material(material["id"])) {
             material["kobra_type"] = kobra_material_type(*known);
+            if (const auto profile = known->preset.empty() ? std::nullopt : profile_of_preset(known->preset))
+                material["profile"] = to_json(*profile);
+        }
     state["changing"] = json::object();
     for (const SlotChange& change : m_changes)
         state["changing"][change.printer].push_back(change.slot);
@@ -559,12 +613,10 @@ void FilamentTracker::send_state()
 
 void FilamentTracker::send_presets()
 {
-    std::set<std::string> names;
-    if (const PresetBundle* bundle = wxGetApp().preset_bundle)
-        for (const Preset& preset : bundle->filaments.get_presets())
-            if (preset.is_visible && !preset.is_default)
-                names.insert(preset_label(preset));
-    send({{"type", "presets"}, {"names", names}});
+    json profiles = json::object();
+    for (const auto& [name, preset] : visible_presets())
+        profiles[name] = to_json(filament_profile(preset->config));
+    send({{"type", "presets"}, {"profiles", std::move(profiles)}});
 }
 
 void FilamentTracker::send_notice(bool ok, const std::string& notice) { send({{"type", "notice"}, {"ok", ok}, {"text", notice}}); }
@@ -578,6 +630,10 @@ void FilamentTracker::on_page_message(const json& message)
         m_inventory.reload_if_changed();
         send_presets();
         send_state();
+        return;
+    }
+    if (command == "presets") {
+        send_presets();
         return;
     }
     if (command == "search_catalog") {

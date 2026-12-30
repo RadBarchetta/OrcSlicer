@@ -16,6 +16,7 @@
 #include "slic3r/Utils/FilamentInventory.hpp"
 
 namespace Slic3r {
+class DynamicPrintConfig;
 class MachineObject;
 
 namespace GUI {
@@ -42,6 +43,9 @@ const std::vector<std::string>& kobra_materials();
 
 // The name to set on an ACE slot for a material, or empty when none is close.
 std::string kobra_material_type(const FilamentMaterial& material);
+
+// What a filament preset says about the filament.
+FilamentProfile filament_profile(const DynamicPrintConfig& config);
 
 struct AmsPreset
 {

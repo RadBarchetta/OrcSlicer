@@ -191,15 +191,21 @@ def sliced_layers(data):
 
 
 def sliced_filament(data):
-    """Read the grams that the slicer expects each filament of the plate to use."""
-    marker = b"; filament used [g] ="
-    start = data.rfind(marker)
-    if start < 0:
-        return []
-    try:
-        return [float(value) for value in data[start + len(marker):start + 4096].splitlines()[0].split(b",")]
-    except ValueError:
-        return []
+    """Read the grams and meters that the slicer expects each filament of the plate to use."""
+    def used(marker):
+        start = data.rfind(marker)
+        if start < 0:
+            return []
+        try:
+            return [float(value) for value in data[start + len(marker):start + 4096].splitlines()[0].split(b",")]
+        except ValueError:
+            return []
+
+    grams = used(b"; filament used [g] =")
+    millimeters = used(b"; filament used [mm] =")
+    if len(millimeters) != len(grams):
+        millimeters = [0] * len(grams)
+    return [(weight, length / 1000) for weight, length in zip(grams, millimeters)]
 
 
 def announce_print(transport, name, usage, mapping):
@@ -212,8 +218,8 @@ def announce_print(transport, name, usage, mapping):
         if mapping and mapping.get("use_ams"):
             slots = {entry["paint_index"]: entry["ams_index"] for entry in mapping["ams_box_mapping"]}
         page.post_message({"type": "orc_print_started", "transport": transport, "file": name,
-                           "filaments": [{"slot": slots.get(index, -1), "grams": grams}
-                                         for index, grams in enumerate(usage) if grams > 0]})
+                           "filaments": [{"slot": slots.get(index, -1), "grams": grams, "meters": meters}
+                                         for index, (grams, meters) in enumerate(usage) if grams > 0]})
     except Exception as error:
         # The print is already running, so this must not report it as failed.
         import sys

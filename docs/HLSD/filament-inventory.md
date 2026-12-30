@@ -69,8 +69,13 @@ Orc Slicer only counts while it is running. When a print ends unseen, the rest i
 as an estimate. Usage of a slot without a spool stays in the history, where the user can choose the spool later. Every
 history line can be corrected, and a spool can be set to a weighed amount.
 
-Amounts are kept in grams. The density and diameter of the material give the length, so the Filament page and the job
-shown on the Device page state both.
+Amounts are kept in grams, and shown with their length. A print sent from Orc Slicer keeps the length that the slicer
+calculated, and a print started elsewhere the one that the printer counted. Everything else is converted with the density
+and diameter of the filament preset chosen for the material, because the slicer calculates with those.
+
+The numbers of a material are for reference. They are used for the conversion only when no preset is chosen, or when the
+preset is not in use. The material dialog marks each value that differs from the preset or is outside its temperature
+range. A preset has no range for the bed, so the coolest and the hottest of its plates are taken.
 
 ## Filament sync
 

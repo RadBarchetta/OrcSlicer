@@ -6,6 +6,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "libslic3r/PrintConfig.hpp"
 #include "slic3r/GUI/FilamentTracker.hpp"
 #include "slic3r/Utils/FilamentInventory.hpp"
 
@@ -49,12 +50,13 @@ TEST_CASE("The plan of a print sent to the Kobra names its slots", "[FilamentTra
 {
     const auto update = parse_kobra_filament_update(json::parse(R"({
         "type": "orc_print_started", "file": "part.gcode",
-        "filaments": [{"slot": 5, "grams": 12.5}, {"slot": -1, "grams": 3}]})"));
+        "filaments": [{"slot": 5, "grams": 12.5, "meters": 4.2}, {"slot": -1, "grams": 3}]})"));
     REQUIRE(update.started);
     REQUIRE(update.started->size() == 2);
     CHECK(update.started_file == "part.gcode");
     CHECK(update.started->at(0).slot == "1:1");
     CHECK(update.started->at(0).grams == Approx(12.5));
+    CHECK(update.started->at(0).meters == Approx(4.2));
     CHECK(update.started->at(1).slot == "255:0");
 }
 
@@ -114,6 +116,28 @@ TEST_CASE("Materials go by the names that the ACE knows", "[FilamentTracker]")
     CHECK(named("PA6", "Anycubic PA6-CF @Anycubic Kobra S1 Max 0.4 nozzle") == "PA6-CF");
     CHECK(named("PLA", "PolyLite PLA") == "PLA");
     CHECK(named("PCTG", "", "PETG") == "PETG");
+}
+
+TEST_CASE("A filament preset says what the filament is like", "[FilamentTracker]")
+{
+    DynamicPrintConfig config;
+    config.set_key_value("filament_type", new ConfigOptionStrings{"PETG"});
+    config.set_key_value("filament_density", new ConfigOptionFloats{1.27});
+    config.set_key_value("filament_diameter", new ConfigOptionFloats{1.75});
+    config.set_key_value("nozzle_temperature_range_low", new ConfigOptionInts{220});
+    config.set_key_value("nozzle_temperature_range_high", new ConfigOptionInts{260});
+    config.set_key_value("cool_plate_temp", new ConfigOptionInts{0}); // Can't be used
+    config.set_key_value("hot_plate_temp", new ConfigOptionInts{75});
+    config.set_key_value("textured_plate_temp_initial_layer", new ConfigOptionInts{80});
+    const FilamentProfile profile = filament_profile(config);
+    CHECK(profile.type == "PETG");
+    CHECK(profile.density == Approx(1.27));
+    CHECK(profile.diameter == Approx(1.75));
+    CHECK(profile.nozzle_low == 220);
+    CHECK(profile.nozzle_high == 260);
+    CHECK(profile.bed_low == 75);
+    CHECK(profile.bed_high == 80);
+    CHECK(filament_profile(DynamicPrintConfig()).bed_high == 0);
 }
 
 TEST_CASE("A Bambu slot gets the closest preset", "[FilamentTracker]")

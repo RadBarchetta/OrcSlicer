@@ -142,7 +142,8 @@ json to_json(const std::vector<UsageLine>& lines)
 {
     json result = json::array();
     for (const UsageLine& line : lines)
-        result.push_back({{"slot", line.slot}, {"spool", line.spool_id}, {"spool_name", line.spool_name}, {"grams", line.grams}});
+        result.push_back({{"slot", line.slot}, {"spool", line.spool_id}, {"spool_name", line.spool_name}, {"grams", line.grams},
+                          {"meters", line.meters}});
     return result;
 }
 
@@ -151,7 +152,7 @@ std::vector<UsageLine> lines_from(const json& array)
     std::vector<UsageLine> lines;
     for (const json& j : array)
         lines.push_back({value_or<std::string>(j, "slot", ""), value_or(j, "spool", 0), value_or<std::string>(j, "spool_name", ""),
-                         value_or(j, "grams", 0.)});
+                         value_or(j, "grams", 0.), value_or(j, "meters", 0.)});
     return lines;
 }
 
@@ -159,7 +160,7 @@ json to_json(const TrackedPrint& p)
 {
     json plan = json::array();
     for (const PlannedFilament& filament : p.plan)
-        plan.push_back({{"slot", filament.slot}, {"grams", filament.grams}});
+        plan.push_back({{"slot", filament.slot}, {"grams", filament.grams}, {"meters", filament.meters}});
     return {{"file", p.file}, {"key", p.key}, {"started", p.started}, {"last_seen", p.last_seen}, {"fraction", p.fraction},
             {"counted", p.counted}, {"plan", std::move(plan)}, {"lines", to_json(p.lines)}};
 }
@@ -174,7 +175,7 @@ TrackedPrint print_from(const json& j)
     p.fraction   = value_or(j, "fraction", p.fraction);
     p.counted = value_or(j, "counted", p.counted);
     for (const json& filament : array_or_empty(j, "plan"))
-        p.plan.push_back({value_or<std::string>(filament, "slot", ""), value_or(filament, "grams", 0.)});
+        p.plan.push_back({value_or<std::string>(filament, "slot", ""), value_or(filament, "grams", 0.), value_or(filament, "meters", 0.)});
     p.lines = lines_from(array_or_empty(j, "lines"));
     return p;
 }
@@ -202,7 +203,16 @@ std::pair<std::int64_t, std::uint64_t> file_stamp(const std::string& path)
 // What a printer says is in a slot, to notice when that changes. Empty when it reports no filament.
 static std::string reported_filament(const PrinterSlot& slot) { return slot.type.empty() ? std::string() : slot.type + " " + slot.color; }
 
-FilamentInventory::FilamentInventory(std::string path) : m_path(std::move(path)) { load(); }
+json to_json(const FilamentProfile& profile)
+{
+    return {{"type", profile.type}, {"density", profile.density}, {"diameter", profile.diameter}, {"nozzle_low", profile.nozzle_low},
+            {"nozzle_high", profile.nozzle_high}, {"bed_low", profile.bed_low}, {"bed_high", profile.bed_high}};
+}
+
+FilamentInventory::FilamentInventory(std::string path, ProfileLookup profiles) : m_path(std::move(path)), m_profiles(std::move(profiles))
+{
+    load();
+}
 
 void FilamentInventory::load()
 {
@@ -392,10 +402,22 @@ const FilamentMaterial* FilamentInventory::material_in_slot(const std::string& p
 
 double FilamentInventory::grams_per_meter(const std::string& printer, const std::string& slot) const
 {
+    if (const auto print = m_prints.find(printer); print != m_prints.end())
+        for (const PlannedFilament& planned : print->second.plan)
+            if (planned.slot == slot && planned.meters > 0)
+                return planned.grams / planned.meters;
+
     const FilamentMaterial  usual;
     const FilamentMaterial* assigned = material_in_slot(printer, slot);
     const FilamentMaterial& material = assigned ? *assigned : usual;
-    return PI * material.diameter * material.diameter / 4 * material.density;
+    double                  diameter = material.diameter;
+    double                  density  = material.density;
+    if (m_profiles && !material.preset.empty())
+        if (const auto profile = m_profiles(material.preset)) {
+            diameter = profile->diameter > 0 ? profile->diameter : diameter;
+            density  = profile->density > 0 ? profile->density : density;
+        }
+    return PI * diameter * diameter / 4 * density;
 }
 
 const FilamentMaterial* FilamentInventory::material(int id) const
@@ -645,6 +667,7 @@ std::string FilamentInventory::edit_usage(const json& command)
     if (spool_id != line.spool_id)
         line.spool_name = spool_name(spool_id);
     line.spool_id = spool_id;
+    line.meters   = line.grams > 0 ? line.meters * grams / line.grams : 0;
     line.grams    = grams;
     return {};
 }
@@ -677,14 +700,15 @@ bool FilamentInventory::set_printer_slots(const std::string& key, const std::str
     return true;
 }
 
-void FilamentInventory::charge(const std::string& printer, TrackedPrint& print, const std::string& slot, double grams)
+void FilamentInventory::charge(const std::string& printer, TrackedPrint& print, const std::string& slot, double grams, double meters)
 {
     const int id   = spool_in_slot(printer, slot);
     auto      line = std::find_if(print.lines.begin(), print.lines.end(),
                                   [&](const UsageLine& candidate) { return candidate.slot == slot && candidate.spool_id == id; });
     if (line == print.lines.end())
-        line = print.lines.insert(print.lines.end(), UsageLine{slot, id, spool_name(id), 0});
+        line = print.lines.insert(print.lines.end(), UsageLine{slot, id, spool_name(id)});
     line->grams += grams;
+    line->meters += meters;
     if (FilamentSpool* spool = find_spool(id))
         spool->remaining -= grams;
 }
@@ -699,7 +723,7 @@ bool FilamentInventory::charge_plan(const std::string& printer, TrackedPrint& pr
                 used += line.grams;
         const double grams = planned.grams * print.fraction - used;
         if (grams >= MIN_CHARGE || (all && grams > 0)) {
-            charge(printer, print, planned.slot, grams);
+            charge(printer, print, planned.slot, grams, planned.meters * grams / planned.grams);
             charged = true;
         }
     }
@@ -723,8 +747,11 @@ void FilamentInventory::start_print(const std::string& printer, const std::strin
         const auto same = std::find_if(print.plan.begin(), print.plan.end(), [&](const auto& other) { return other.slot == filament.slot; });
         if (same == print.plan.end())
             print.plan.push_back(std::move(filament));
-        else
+        else {
+            // A length that covers only a part of the weight is of no use.
+            same->meters = same->meters > 0 && filament.meters > 0 ? same->meters + filament.meters : 0;
             same->grams += filament.grams;
+        }
     }
     if (std::string& name = m_printers[printer].name; name.empty())
         name = printer;
@@ -792,10 +819,11 @@ bool FilamentInventory::report_print(const std::string& printer, const PrintRepo
         const bool   by_weight = report.filament_g >= 0;
         const double count     = by_weight ? report.filament_g : report.filament_mm;
         double       grams     = count - print.counted;
+        const double meters    = by_weight ? 0 : grams / 1000;
         if (!by_weight)
             grams *= grams_per_meter(printer, report.loaded_slot) / 1000;
         if (grams >= MIN_CHARGE) {
-            charge(printer, print, report.loaded_slot, grams);
+            charge(printer, print, report.loaded_slot, grams, meters);
             print.counted = count;
             changed       = true;
         }

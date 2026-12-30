@@ -3,6 +3,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 #include <boost/filesystem/operations.hpp>
@@ -327,6 +328,51 @@ TEST_CASE("A meter of filament weighs what its material says", "[FilamentInvento
     const int spool = supply.inventory.state()["spools"].back()["id"];
     supply.run({{"command", "assign"}, {"printer", KOBRA}, {"slot", "0:0"}, {"spool", spool}});
     CHECK_THAT(supply.inventory.grams_per_meter(KOBRA, "0:0"), WithinAbs(8.10, 0.01));
+}
+
+TEST_CASE("The profile of a material wins over its own numbers", "[FilamentInventory]")
+{
+    ScopedTemporaryFile file{".json"};
+    FilamentInventory   inventory(file.string(), [](const std::string& preset) -> std::optional<FilamentProfile> {
+        FilamentProfile profile;
+        profile.density = 1.3;
+        if (preset == "Heavy PLA")
+            profile.diameter = 1.75;
+        else if (preset != "No diameter")
+            return std::nullopt;
+        return profile;
+    });
+    const auto [preset, expected] = GENERATE(table<std::string, double>({{"Heavy PLA", 3.127}, {"No diameter", 8.293}, {"Unknown", 6.379}, {"", 6.379}}));
+    REQUIRE(inventory.apply({{"command", "save_material"}, {"name", "PLA"}, {"type", "PLA"}, {"color", "#000000"}, {"density", 1.0}, {"diameter", 2.85},
+                             {"preset", preset}}, 0) == "");
+    const int material = inventory.state()["materials"][0]["id"];
+    REQUIRE(inventory.apply({{"command", "save_spool"}, {"material", material}, {"initial", 1000}, {"remaining", 1000}}, 0) == "");
+    const int spool = inventory.state()["spools"][0]["id"];
+    inventory.set_printer_slots(KOBRA, "Kobra S1 Max", {{"0:0", "ACE 1, slot 1", "PLA", "#000000"}});
+    REQUIRE(inventory.apply({{"command", "assign"}, {"printer", KOBRA}, {"slot", "0:0"}, {"spool", spool}}, 0) == "");
+    CHECK_THAT(inventory.grams_per_meter(KOBRA, "0:0"), WithinAbs(expected, 0.001));
+}
+
+TEST_CASE("A print keeps the length that the slicer calculated", "[FilamentInventory]")
+{
+    Supply    supply;
+    const int spool = supply.add_spool("0:0");
+    supply.inventory.start_print(KOBRA, "part.gcode", {{"0:0", 44.56, 14.25}}, 0);
+    CHECK_THAT(supply.inventory.grams_per_meter(KOBRA, "0:0"), WithinAbs(44.56 / 14.25, 1e-6));
+    supply.progress(0.5, 100);
+    supply.progress(1, 200);
+    supply.idle(210, true);
+
+    json line = supply.last_entry()["lines"].at(0);
+    CHECK_THAT(line["grams"].get<double>(), WithinAbs(44.56, 1e-6));
+    CHECK_THAT(line["meters"].get<double>(), WithinAbs(14.25, 1e-6));
+    CHECK_THAT(supply.remaining(spool), WithinAbs(1000 - 44.56, 1e-6));
+    // The material counts again once the print is over.
+    CHECK_THAT(supply.inventory.grams_per_meter(KOBRA, "0:0"), WithinAbs(3.007, 0.001));
+
+    supply.run({{"command", "edit_usage"}, {"entry", supply.last_entry()["id"]}, {"line", 0}, {"grams", 22.28}});
+    line = supply.last_entry()["lines"].at(0);
+    CHECK_THAT(line["meters"].get<double>(), WithinAbs(7.125, 1e-6));
 }
 
 TEST_CASE("Weighing a spool subtracts the empty spool", "[FilamentInventory]")

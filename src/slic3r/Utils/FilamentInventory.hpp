@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -29,6 +31,20 @@ struct FilamentMaterial
     int         nozzle_temp  = 0;    // °C recommended by the manufacturer, 0 when unknown
     int         bed_temp     = 0;
 };
+
+// What the filament preset of a material says. The slicer calculates with these numbers, so they win over those of the
+// material, which are for reference.
+struct FilamentProfile
+{
+    std::string type;
+    double      density     = 0; // g/cm3, 0 when the preset has none
+    double      diameter    = 0; // mm
+    int         nozzle_low  = 0; // °C, 0 when unknown
+    int         nozzle_high = 0;
+    int         bed_low     = 0; // The coolest and the hottest plate
+    int         bed_high    = 0;
+};
+nlohmann::json to_json(const FilamentProfile& profile);
 
 struct FilamentSpool
 {
@@ -68,7 +84,8 @@ struct InventoryPrinter
 struct PlannedFilament
 {
     std::string slot;
-    double      grams = 0;
+    double      grams  = 0;
+    double      meters = 0; // 0 when unknown
 };
 
 // Filament charged to one spool. A spool of 0 is usage that no spool has been charged for.
@@ -77,7 +94,8 @@ struct UsageLine
     std::string slot;
     int         spool_id = 0;
     std::string spool_name; // Kept for the history after the spool is deleted
-    double      grams = 0;
+    double      grams  = 0;
+    double      meters = 0; // As the slicer or the printer counted it, 0 when unknown
 };
 
 struct UsageEntry
@@ -126,7 +144,10 @@ struct PrintReport
 class FilamentInventory
 {
 public:
-    explicit FilamentInventory(std::string path);
+    // Returns the profile of the preset with this name, if there is one.
+    using ProfileLookup = std::function<std::optional<FilamentProfile>(const std::string& preset)>;
+
+    explicit FilamentInventory(std::string path, ProfileLookup profiles = {});
 
     // The whole inventory for the Filament page.
     nlohmann::json state() const;
@@ -151,7 +172,8 @@ public:
     const InventoryPrinter* printer(const std::string& key) const;
     const FilamentMaterial* material(int id) const;
     const FilamentMaterial* material_in_slot(const std::string& printer, const std::string& slot) const;
-    // What a meter of the filament in a slot weighs. Usual PLA is assumed when no spool is assigned.
+    // What a meter of the filament in a slot weighs: as sliced during a print that was sent from here, else by the
+    // profile of the material, else by the material itself. Usual PLA is assumed when no spool is assigned.
     double grams_per_meter(const std::string& printer, const std::string& slot) const;
 
     // Picks up changes that another window wrote to the file. Returns whether there were any.
@@ -177,13 +199,14 @@ private:
     int               free_number(int material_id) const;
     int               spool_in_slot(const std::string& printer, const std::string& slot) const;
 
-    void charge(const std::string& printer, TrackedPrint& print, const std::string& slot, double grams);
+    void charge(const std::string& printer, TrackedPrint& print, const std::string& slot, double grams, double meters);
     // Charges what the plan says is used by now. Skips amounts too small to be worth a save, unless `all`.
     bool charge_plan(const std::string& printer, TrackedPrint& print, bool all = false);
     void finish_print(const std::string& printer, bool completed, bool estimated, std::int64_t now);
     void add_history(UsageEntry entry);
 
     std::string                             m_path;
+    ProfileLookup                           m_profiles;
     std::string                             m_file_error; // Shown on the page until a save succeeds
     std::pair<std::int64_t, std::uint64_t>  m_file_stamp{0, 0}; // Time and size of the file as last read or written
     int                                     m_next_id = 1;

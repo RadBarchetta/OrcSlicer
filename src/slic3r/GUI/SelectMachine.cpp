@@ -3868,7 +3868,8 @@ std::vector<PlannedFilament> SelectMachineDialog::planned_filaments() const
                                          [&filament](const FilamentInfo& entry) { return entry.id == filament.id; });
         // Without an AMS, everything comes from the spool holder.
         const bool in_slot = mapped != m_ams_mapping_result.end() && !mapped->ams_id.empty() && !mapped->slot_id.empty();
-        plan.push_back({in_slot ? mapped->ams_id + ":" + mapped->slot_id : std::to_string(VIRTUAL_TRAY_MAIN_ID) + ":0", filament.used_g});
+        plan.push_back({in_slot ? mapped->ams_id + ":" + mapped->slot_id : std::to_string(VIRTUAL_TRAY_MAIN_ID) + ":0", filament.used_g,
+                        filament.used_m});
     }
     return plan;
 }
