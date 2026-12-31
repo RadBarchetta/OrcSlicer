@@ -1,0 +1,719 @@
+<!DOCTYPE html>
+<!-- The Filament tab. FilamentPanel shows this page and FilamentTracker answers its messages. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Filament</title>
+<style>
+  :root { --warn: #b45309; --bad: #c62828; --raised: color-mix(in srgb, var(--orca-fg) 4%, var(--orca-bg)); }
+  [data-orca-theme=dark] { --warn: #f0a04b; --bad: #ef7070; }
+  * { box-sizing: border-box; }
+  body { padding: 20px 24px 40px; line-height: 1.45; }
+  h2 { font-size: 15px; margin: 0; }
+  h3 { font-size: 13px; margin: 0; }
+  button.quiet { background: transparent; color: var(--orca-fg); border-color: var(--orca-border); }
+  button.link { background: none; border: 0; padding: 4px 6px; color: var(--orca-accent); }
+  button.link.danger { color: var(--bad); }
+  button.danger:not(.link) { background: var(--bad); border-color: var(--bad); color: #fff; }
+  :focus-visible { outline: 2px solid var(--orca-accent); outline-offset: 2px; }
+  input[type=color] { width: 44px; height: 30px; padding: 2px; }
+  .muted { color: var(--orca-muted); }
+  .small { font-size: 12px; }
+  .warn { color: var(--warn); }
+  .bad { color: var(--bad); }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .grow { flex: 1; }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--orca-border); margin-bottom: 20px; }
+  .tabs button { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--orca-muted); padding: 8px 14px; }
+  .tabs button[aria-selected=true] { color: var(--orca-fg); border-color: var(--orca-accent); font-weight: 600; }
+  section { margin-bottom: 28px; }
+  section > .bar { margin-bottom: 10px; }
+  .printer { margin-bottom: 18px; }
+  .printer > .bar { margin-bottom: 8px; }
+  .slots { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+  .slot { background: var(--raised); border: 1px solid var(--orca-border); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+  .slot.in-use { border-color: var(--orca-accent); }
+  .slot .name { font-weight: 600; overflow-wrap: anywhere; }
+  .slot .actions { margin-top: auto; margin-left: -6px; }
+  .swatch { flex: none; width: 18px; height: 18px; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--orca-fg) 35%, transparent); }
+  .swatch.none { background: repeating-linear-gradient(45deg, transparent 0 3px, var(--orca-border) 3px 5px); }
+  .meter { height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--orca-fg) 14%, transparent); overflow: hidden; }
+  .meter i { display: block; height: 100%; background: var(--orca-accent); }
+  .meter.low i { background: var(--warn); }
+  .changing { display: flex; gap: 8px; align-items: center; }
+  .spinner { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--orca-border); border-top-color: var(--orca-accent); animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(1turn); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+  .pick:disabled { opacity: .55; cursor: default; }
+  .tag { font-size: 11px; border: 1px solid var(--orca-border); border-radius: 4px; padding: 0 5px; white-space: nowrap; }
+  .notice { border: 1px solid var(--orca-border); border-left: 3px solid var(--orca-accent); border-radius: 4px; padding: 8px 12px; margin-bottom: 12px; }
+  .notice.warn-box { border-left-color: var(--warn); }
+  .notice.bad-box { border-left-color: var(--bad); }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; }
+  td { vertical-align: middle; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.actions { text-align: right; white-space: nowrap; }
+  tbody tr:hover { background: var(--raised); }
+  .cell { display: flex; gap: 10px; align-items: center; min-width: 200px; }
+  .left { min-width: 130px; }
+  .empty { border: 1px dashed var(--orca-border); border-radius: 8px; padding: 28px; text-align: center; }
+  .empty p { margin: 6px auto 14px; max-width: 520px; }
+  dialog { background: var(--orca-bg); color: var(--orca-fg); border: 1px solid var(--orca-border); border-radius: 10px; padding: 20px; width: min(620px, calc(100vw - 40px)); max-height: calc(100vh - 40px); }
+  dialog.narrow { width: min(440px, calc(100vw - 40px)); }
+  dialog::backdrop { background: rgb(0 0 0 / .45); }
+  dialog h2 { margin-bottom: 14px; }
+  dialog footer { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
+  .form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .form .wide { grid-column: 1 / -1; }
+  .form label { display: block; font-size: 12px; color: var(--orca-muted); margin-bottom: 4px; }
+  .form input:not([type=color]):not([type=checkbox]), .form select, .form textarea { width: 100%; }
+  .form textarea { min-height: 52px; resize: vertical; }
+  fieldset { border: 1px solid var(--orca-border); border-radius: 8px; padding: 12px; margin: 0 0 16px; min-width: 0; }
+  legend { font-size: 12px; color: var(--orca-muted); padding: 0 6px; }
+  .results { max-height: 200px; overflow: auto; margin-top: 8px; }
+  .pick { display: flex; width: 100%; gap: 10px; align-items: center; text-align: left; background: none; color: var(--orca-fg); border: 1px solid transparent; padding: 7px 8px; }
+  .pick:hover { background: var(--raised); filter: none; border-color: var(--orca-border); }
+  .pick[aria-pressed=true] { border-color: var(--orca-accent); background: var(--raised); }
+  .choices { max-height: 320px; overflow: auto; margin: 10px 0; }
+  .check { display: flex; gap: 8px; align-items: center; }
+  .error { color: var(--bad); margin-top: 12px; min-height: 0; }
+  .error:empty { display: none; }
+  tr.clickable { cursor: pointer; }
+  #menu { position: fixed; z-index: 4; display: flex; flex-direction: column; min-width: 150px; padding: 4px; background: var(--orca-bg); border: 1px solid var(--orca-border); border-radius: 6px; box-shadow: 0 4px 14px rgb(0 0 0 / .25); }
+  #menu button { text-align: left; padding: 7px 10px; }
+  #menu button:not(.danger) { color: var(--orca-fg); }
+  #menu button:enabled:hover, #menu button:focus-visible { background: color-mix(in srgb, var(--orca-fg) 9%, var(--orca-bg)); outline: 0; }
+  #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--orca-fg); color: var(--orca-bg); border-radius: 6px; padding: 9px 16px; max-width: 80vw; z-index: 5; }
+  #toast[hidden] { display: none; }
+</style>
+</head>
+<body>
+<nav class="tabs" role="tablist" aria-label="Filament"></nav>
+<div id="notices"></div>
+<main id="view"></main>
+<div id="toast" role="status" hidden></div>
+<datalist id="types"></datalist>
+<datalist id="presets"></datalist>
+<datalist id="makers"></datalist>
+<datalist id="places"></datalist>
+<script>
+'use strict';
+const TYPES = ['PLA', 'PLA+', 'PLA-CF', 'PETG', 'PETG-CF', 'ABS', 'ASA', 'TPU', 'PC', 'PA', 'PA-CF', 'HIPS', 'PVA', 'PP', 'PET-CF'];
+const DENSITY = {PLA: 1.24, PETG: 1.27, ABS: 1.04, ASA: 1.07, TPU: 1.21, PC: 1.2, PA: 1.12, HIPS: 1.04, PVA: 1.23, PP: 0.9};
+const VIEWS = {spools: 'Spools', materials: 'Materials', history: 'History'};
+let state = null;
+let view = 'spools';
+let query = '', typeFilter = '', showArchived = false;
+let requests = 0;
+const waiting = new Map();
+
+// ---- helpers ----
+function h(tag, props, ...children) {
+  const element = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key.startsWith('on')) element.addEventListener(key.slice(2), value);
+    else if (key === 'style' || key === 'value' || key === 'checked' || key === 'disabled' || key === 'textContent')
+      key === 'style' ? element.style.cssText = value : element[key] = value;
+    else element.setAttribute(key, value);
+  }
+  element.append(...children.flat().filter(child => child !== null && child !== undefined && child !== false));
+  return element;
+}
+const send = message => window.orca?.postMessage(message);
+// Resolves with an error text, which is empty when the command was carried out.
+function run(command) {
+  const request = ++requests;
+  return new Promise(resolve => { waiting.set(request, resolve); send({...command, request}); });
+}
+const grams = value => {
+  value = Math.max(0, value);
+  return (value < 10 ? value.toFixed(1) : Math.round(value).toLocaleString()) + ' g';
+};
+// The length of a weight, by the numbers of the filament preset that the slicer uses, if there is one.
+const lengthOf = (value, entry) =>
+  Math.max(0, value) / ((entry.profile?.density || entry.density) * Math.PI * ((entry.profile?.diameter || entry.diameter) / 2) ** 2);
+// The printer or the slicer may know the length itself.
+const amount = (value, entry, length = entry && lengthOf(value, entry)) =>
+  grams(value) + (length === undefined ? '' : ` (${length < 10 ? length.toFixed(1) : Math.round(length).toLocaleString()} m)`);
+const material = spool => state.materials.find(entry => entry.id === spool?.material);
+const spoolById = id => state.spools.find(entry => entry.id === id);
+const title = entry => entry ? [entry.manufacturer, entry.name].filter(Boolean).join(' ') : 'Unknown material';
+// Spools of one material look the same, so they get a number once there are several.
+const numbered = spool => state.spools.filter(other => other.material === spool.material && (!other.archived || other.id === spool.id)).length > 1;
+const spoolTitle = spool => title(material(spool)) + (numbered(spool) ? ` #${spool.number}` : '');
+const share = spool => Math.max(0, Math.min(1, spool.remaining / spool.initial));
+// What the spool itself weighs. A refill can be on another one than its material comes with.
+const emptyWeight = spool => spool?.spool_weight >= 0 ? spool.spool_weight : material(spool)?.spool_weight || 0;
+const isLow = spool => spool.remaining < 100 || share(spool) < 0.1;
+const swatch = color => h('span', {class: color ? 'swatch' : 'swatch none', style: color ? 'background:' + color : null, 'aria-hidden': 'true'});
+const meter = spool => h('div', {class: isLow(spool) ? 'meter low' : 'meter'}, h('i', {style: `width:${share(spool) * 100}%`}));
+function place(id) {
+  for (const [key, printer] of Object.entries(state.printers))
+    for (const [slot, spool] of Object.entries(printer.spools))
+      if (spool === id) return {key, slot, text: printer.name + ', ' + slotLabel(printer, slot), current: printer.slots.some(entry => entry.id === slot)};
+  return null;
+}
+const slotLabel = (printer, slot) => printer.slots.find(entry => entry.id === slot)?.label ?? 'slot ' + slot;
+const baseType = type => (type || '').toUpperCase().replace(/[^A-Z].*$/, '');
+function colorDistance(a, b) {
+  const parts = color => [1, 3, 5].map(start => parseInt(color.slice(start, start + 2), 16));
+  const [x, y] = [parts(a), parts(b)];
+  return Math.max(...x.map((value, index) => Math.abs(value - y[index])));
+}
+function toast(text) {
+  const box = document.getElementById('toast');
+  box.textContent = text;
+  box.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { box.hidden = true; }, 6000);
+}
+function options(id, values) {
+  document.getElementById(id).replaceChildren(...[...new Set(values.filter(Boolean))].sort().map(value => h('option', {value})));
+}
+
+// ---- dialogs ----
+function openDialog(heading, body, {action, onsubmit, danger, narrow} = {}) {
+  const error = h('div', {class: 'error', role: 'alert'});
+  const submit = action && h('button', {type: 'submit', class: danger ? 'danger' : null}, action);
+  const close = () => { dialog.close(); dialog.remove(); };
+  const form = h('form', {method: 'dialog', novalidate: '', onsubmit: async event => {
+    event.preventDefault();
+    if (!onsubmit || submit.disabled) return;
+    submit.disabled = true;
+    const problem = await onsubmit();
+    submit.disabled = false;
+    if (problem) error.textContent = problem;
+    else close();
+  }}, h('h2', {}, heading), body, error,
+      h('footer', {}, h('button', {type: 'button', class: 'quiet', onclick: close}, action ? 'Cancel' : 'Close'), submit));
+  const dialog = h('dialog', {class: narrow ? 'narrow' : null, 'aria-label': heading, oncancel: () => setTimeout(() => dialog.remove())}, form);
+  document.body.append(dialog);
+  dialog.showModal();
+  return {close, error};
+}
+function field(label, input, {wide, hint} = {}) {
+  input.id ||= 'field' + ++requests;
+  return h('div', {class: wide ? 'wide' : null}, h('label', {for: input.id}, label), input, hint && h('div', {class: 'small muted'}, hint));
+}
+const text = (value, props) => h('input', {type: 'text', value: value ?? '', autocomplete: 'off', ...props});
+const number = (value, props) => h('input', {type: 'number', step: 'any', min: 0, value: value || value === 0 ? value : '', ...props});
+const read = input => input.value.trim() === '' ? 0 : Number(input.value);
+const rounded = value => Math.round(value * 10) / 10;
+
+// What a material says differently than the filament preset chosen for it, by field.
+function profileDifferences(values, profile) {
+  const found = {};
+  const usage = " This affects the usage amounts, which use the profile's value.";
+  const range = (low, high) => low === high ? `The profile uses ${low} °C.` : `Outside the profile's range of ${low} to ${high} °C.`;
+  const outside = (value, low, high) => value > 0 && high > 0 && (value < low || value > high);
+  const same = (a, b) => (a || '').replace(/\s/g, '').toUpperCase() === (b || '').replace(/\s/g, '').toUpperCase();
+  if (profile.type && values.type && !same(values.type, profile.type)) found.type = `The profile is for ${profile.type}.`;
+  if (profile.density > 0 && Math.abs(values.density - profile.density) > 0.0005) found.density = `The profile has ${profile.density} g/cm³.` + usage;
+  if (profile.diameter > 0 && Math.abs(values.diameter - profile.diameter) > 0.0005) found.diameter = `The profile has ${profile.diameter} mm.` + usage;
+  if (outside(values.nozzle_temp, profile.nozzle_low, profile.nozzle_high)) found.nozzle_temp = range(profile.nozzle_low, profile.nozzle_high);
+  if (outside(values.bed_temp, profile.bed_low, profile.bed_high)) found.bed_temp = range(profile.bed_low, profile.bed_high);
+  return found;
+}
+
+function materialDialog(entry, onsaved) {
+  const m = {type: 'PLA', color: '#808080', diameter: 1.75, density: 1.24, net_weight: 1000, ...entry};
+  const inputs = {
+    manufacturer: text(m.manufacturer, {list: 'makers'}), name: text(m.name), type: text(m.type, {list: 'types'}),
+    color: h('input', {type: 'color', value: m.color}), density: number(m.density), diameter: number(m.diameter),
+    net_weight: number(m.net_weight), spool_weight: number(m.spool_weight || ''), price: number(m.price || ''),
+    nozzle_temp: number(m.nozzle_temp || ''), bed_temp: number(m.bed_temp || ''),
+    preset: text(m.preset, {list: 'presets'}),
+    ace_type: h('select', {}, h('option', {value: ''}, 'Automatic'), state.ace_types.map(type => h('option', {value: type}, type))),
+    notes: h('textarea', {value: m.notes ?? ''}),
+  };
+  const numeric = ['density', 'diameter', 'net_weight', 'spool_weight', 'price', 'nozzle_temp', 'bed_temp'];
+  inputs.ace_type.value = m.ace_type ?? '';
+  // The app knows which name of the Anycubic printer fits a type. The preset can say more, such as "PLA Silk".
+  const usualAceHint = m.kobra_type && !m.ace_type ? `Automatic uses ${m.kobra_type}.` : 'Set from the material type. You can choose another one.';
+  const aceHint = h('span', {}, usualAceHint);
+  let aceChosen = Boolean(m.id || m.ace_type);
+  const askAceName = () => send({command: 'ace_name', type: inputs.type.value.trim(), preset: inputs.preset.value.trim()});
+  showAceName = message => {
+    if (message.for !== inputs.type.value.trim()) return;
+    if (!aceChosen) inputs.ace_type.value = message.name;
+    aceHint.textContent = aceChosen || message.name || !message.for ? usualAceHint : `The Anycubic printer has no name for ${message.for}. Choose the closest one.`;
+  };
+  inputs.ace_type.addEventListener('change', () => { aceChosen = true; aceHint.textContent = usualAceHint; });
+  inputs.type.addEventListener('input', () => { aceChosen = false; askAceName(); });
+  inputs.preset.addEventListener('input', () => { if (!aceChosen) askAceName(); });
+  let densityEdited = Boolean(m.id);
+  inputs.density.addEventListener('input', () => { densityEdited = true; });
+  inputs.type.addEventListener('change', () => {
+    const usual = DENSITY[baseType(inputs.type.value)];
+    if (!densityEdited && usual) inputs.density.value = usual;
+    checkProfile();
+  });
+
+  const flags = Object.fromEntries(['type', 'density', 'diameter', 'nozzle_temp', 'bed_temp'].map(key => [key, h('span', {class: 'warn'})]));
+  const presetNote = h('span', {role: 'status'});
+  checkProfile = () => {
+    const name = inputs.preset.value.trim();
+    const profile = Object.hasOwn(profiles, name) ? profiles[name] : null;
+    const values = Object.fromEntries(Object.keys(flags).map(key => [key, numeric.includes(key) ? read(inputs[key]) : inputs[key].value]));
+    const differences = profile ? profileDifferences(values, profile) : {};
+    for (const [key, flag] of Object.entries(flags)) flag.textContent = differences[key] ?? '';
+    const count = Object.keys(differences).length;
+    presetNote.className = count ? 'warn' : '';
+    presetNote.textContent = !name ? '' : !profile ? 'No filament preset in use has this name. ' :
+      count ? `${count} ${count === 1 ? 'value differs' : 'values differ'} from this profile, see the notes at the fields. ` : 'The values match this profile. ';
+  };
+  for (const key of [...Object.keys(flags), 'preset']) inputs[key].addEventListener('input', () => checkProfile());
+
+  const results = h('div', {class: 'results'});
+  const search = text('', {type: 'search', placeholder: 'For example: Polymaker PolyLite PLA teal'});
+  let timer;
+  search.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (!search.value.trim()) return results.replaceChildren();
+      results.replaceChildren(h('div', {class: 'small muted'}, 'Searching… The first search downloads the database.'));
+      send({command: 'search_catalog', query: search.value});
+    }, 250);
+  });
+  search.addEventListener('keydown', event => { if (event.key === 'Enter') event.preventDefault(); });
+  showCatalog = message => {
+    if (message.query !== search.value) return;
+    if (message.error) return results.replaceChildren(h('div', {class: 'small warn'},
+      'The filament database could not be reached. Check the internet connection, or enter the details below.'));
+    if (!message.results.length) return results.replaceChildren(h('div', {class: 'small muted'}, 'Nothing found. Try fewer words, or enter the details below.'));
+    results.replaceChildren(...message.results.map(found => h('button', {type: 'button', class: 'pick', onclick: () => {
+      for (const key of ['manufacturer', 'name', 'type', 'color', ...numeric])
+        if (found[key] !== undefined) inputs[key].value = found[key];
+        else if (['spool_weight', 'nozzle_temp', 'bed_temp'].includes(key)) inputs[key].value = '';
+      densityEdited = true;
+      aceChosen = false;
+      askAceName();
+      checkProfile();
+      results.replaceChildren(h('div', {class: 'small muted'}, 'Filled in below. Check it against the label of your spool.'));
+    }}, swatch(found.color), h('span', {class: 'grow'}, title(found)),
+        h('span', {class: 'muted small'}, `${found.type} · ${found.diameter ?? '?'} mm · ${found.net_weight ? found.net_weight + ' g' : ''}`))));
+  };
+
+  openDialog(m.id ? 'Edit material' : 'Add material', h('div', {},
+    h('fieldset', {}, h('legend', {}, 'Fill in from the Open Filament Database'),
+      h('div', {class: 'bar'}, h('div', {class: 'grow form', style: 'display:block'}, field('Search by brand, name, material or color', search))),
+      results,
+      h('button', {type: 'button', class: 'link small', onclick: () => send({command: 'open_3d_filament_profiles'})}, 'Look it up on 3D Filament Profiles in your browser')),
+    h('div', {class: 'form'},
+      field('Manufacturer', inputs.manufacturer), field('Name', inputs.name),
+      field('Material type', inputs.type, {hint: flags.type}), field('Color', inputs.color),
+      field('Filament on a new spool (g)', inputs.net_weight), field('Empty spool weight (g)', inputs.spool_weight, {hint: 'Used for its spools unless you enter another weight for a spool.'}),
+      field('Density (g/cm³)', inputs.density, {hint: flags.density}), field('Diameter (mm)', inputs.diameter, {hint: flags.diameter}),
+      field('Nozzle temperature (°C)', inputs.nozzle_temp, {hint: flags.nozzle_temp}), field('Bed temperature (°C)', inputs.bed_temp, {hint: flags.bed_temp}),
+      field('Price of a new spool', inputs.price),
+      field('Filament preset', inputs.preset, {hint: [presetNote, 'Used when you sync filaments from the ACE, for the slots of a Bambu printer, and to convert between grams and meters.']}),
+      field('Material name on the ACE', inputs.ace_type, {hint: aceHint}),
+      field('Notes', inputs.notes, {wide: true}))),
+  {action: 'Save material', onsubmit: async () => {
+    const fields = {command: 'save_material', id: m.id ?? 0};
+    for (const [key, input] of Object.entries(inputs)) fields[key] = numeric.includes(key) ? read(input) : input.value;
+    fields.nozzle_temp = Math.round(fields.nozzle_temp);
+    fields.bed_temp = Math.round(fields.bed_temp);
+    const problem = await run(fields);
+    if (!problem) onsaved?.();
+    return problem;
+  }});
+  checkProfile();
+  if (!aceChosen) askAceName();
+  send({command: 'presets'}); // They may have changed since the page was opened
+  if (!m.id) search.focus();
+}
+let showCatalog = null, checkProfile = null, showAceName = null;
+let profiles = {}; // Filament preset name -> what it says about the filament
+
+function spoolDialog(spool) {
+  if (!state.materials.length) return materialDialog({}, () => afterState(() => spoolDialog()));
+  const isNew = !spool?.id;
+  const s = {material: spool?.material ?? state.materials[state.materials.length - 1].id, location: '', lot: '', purchased: '', notes: '', ...spool};
+  const choices = [...state.materials].sort((a, b) => title(a).localeCompare(title(b)));
+  const select = h('select', {}, choices.map(entry => h('option', {value: entry.id}, `${title(entry)} (${entry.type})`)));
+  select.value = s.material;
+  const chosen = () => state.materials.find(entry => entry.id === Number(select.value));
+  const full = () => chosen().net_weight;
+  const initial = number(s.initial ?? full()), left = number(rounded(Math.max(0, s.remaining ?? full())));
+  const shownLeft = left.value;
+  const count = number(1, {min: 1, max: 100, step: 1});
+  const location = text(s.location, {list: 'places'}), lot = text(s.lot);
+  const purchased = h('input', {type: 'date', value: s.purchased}), notes = h('textarea', {value: s.notes});
+  const archived = h('input', {type: 'checkbox', checked: s.archived});
+  // The scale shows the filament and the spool together. Once the user enters that, the rest follows from it.
+  const empty = number((s.spool_weight >= 0 ? s.spool_weight : chosen().spool_weight) || (s.spool_weight === 0 ? 0 : ''));
+  const total = number('');
+  let weighed = false, emptyEdited = s.spool_weight >= 0;
+  const known = () => empty.value.trim() !== '';
+  const showTotal = () => { total.value = known() && left.value.trim() !== '' ? rounded(read(left) + read(empty)) : ''; };
+  const showLeft = () => { if (known() && total.value.trim() !== '') left.value = rounded(read(total) - read(empty)); };
+  total.addEventListener('input', () => { weighed = total.value.trim() !== ''; showLeft(); });
+  empty.addEventListener('input', () => { emptyEdited = true; weighed ? showLeft() : showTotal(); });
+  left.addEventListener('input', () => { weighed = false; showTotal(); });
+  select.addEventListener('change', () => {
+    if (!emptyEdited) empty.value = chosen().spool_weight || '';
+    if (isNew) initial.value = full();
+    if (isNew && !weighed) left.value = full();
+    weighed ? showLeft() : showTotal();
+  });
+  showTotal();
+  const dialog = openDialog(isNew ? 'Add spool' : `Edit ${spoolTitle(spool)}`, h('div', {class: 'form'},
+    h('div', {class: 'wide'}, field('Material', select),
+      isNew && h('button', {type: 'button', class: 'link small', onclick: () => {
+        dialog.close();
+        materialDialog({}, () => afterState(() => spoolDialog()));
+      }}, 'Add a new material')),
+    field('Total weight on the scale (g)', total, {hint: 'The filament together with its spool.'}),
+    field('Empty spool weight (g)', empty, {hint: 'Of the spool that this filament is on now. A refill can be on another one.'}),
+    field('Filament left (g)', left, {hint: 'The total weight minus the empty spool.'}), field('Filament when new (g)', initial),
+    isNew && field('Number of spools', count), field('Storage location', location),
+    field('Lot number', lot), field('Purchased', purchased), field('Notes', notes, {wide: true}),
+    !isNew && h('label', {class: 'check wide'}, archived, 'Archived: keep the history, hide the spool')),
+  {action: isNew ? 'Add spool' : 'Save spool', onsubmit: () => weighed && !known() ? 'Enter the empty spool weight too, or enter the filament left instead.' :
+    weighed && read(total) < read(empty) ? 'The total is less than the empty spool weighs.' : run({
+    command: 'save_spool', id: s.id ?? 0, material: Number(select.value), initial: read(initial),
+    spool_weight: !known() || read(empty) === chosen().spool_weight ? -1 : read(empty),
+    // Sent only when changed, so that a print counted meanwhile isn't undone.
+    ...(isNew || left.value !== shownLeft ? {remaining: read(left)} : {}),
+    ...(isNew ? {count: Math.round(read(count))} : {archived: archived.checked}),
+    location: location.value, lot: lot.value, purchased: purchased.value, notes: notes.value,
+  })});
+}
+
+function adjustDialog(spool) {
+  const entry = material(spool);
+  const mode = h('select', {}, h('option', {value: 'used'}, 'I used some'), h('option', {value: 'left'}, 'I know how much is left'),
+                 h('option', {value: 'gross'}, 'I weighed it with the spool'));
+  const quantity = number('');
+  const note = text('');
+  const empty = number(emptyWeight(spool) || (spool.spool_weight === 0 ? 0 : ''));
+  const emptyField = field('Empty spool weight (g)', empty, {wide: true, hint: 'Of the spool that this filament is on now.'});
+  const label = h('div'), noteField = field('What for (optional)', note, {wide: true});
+  const update = () => {
+    label.replaceChildren(field({used: 'Used (g)', left: 'Left (g)', gross: 'Weight on the scale (g)'}[mode.value], quantity));
+    emptyField.hidden = mode.value !== 'gross';
+    noteField.hidden = mode.value !== 'used';
+  };
+  mode.addEventListener('change', update);
+  update();
+  openDialog('Update amount', h('div', {}, h('p', {class: 'muted', style: 'margin-top:0'}, `${spoolTitle(spool)}, ${amount(spool.remaining, entry)} left now`),
+    h('div', {class: 'form'}, field('What do you know?', mode, {wide: true}), h('div', {class: 'wide'}, label), emptyField, noteField)),
+  {action: 'Update amount', narrow: true, onsubmit: async () => {
+    if (quantity.value.trim() === '') return 'Enter an amount in grams.';
+    if (mode.value === 'gross' && empty.value.trim() === '') return 'Enter the weight of the empty spool.';
+    return run(mode.value === 'used' ? {command: 'record_usage', spool: spool.id, grams: read(quantity), note: note.value} :
+      {command: 'set_remaining', spool: spool.id, ...(mode.value === 'gross' ? {gross: read(quantity), spool_weight: read(empty)} : {remaining: read(quantity)})});
+  }});
+  quantity.focus();
+}
+
+function assignDialog(key, slot) {
+  const printer = state.printers[key];
+  const reported = printer.slots.find(entry => entry.id === slot);
+  const current = printer.spools[slot];
+  let chosen = current ?? 0;
+  const list = h('div', {class: 'choices'});
+  const search = text('', {type: 'search', placeholder: 'Search spools', 'aria-label': 'Search spools'});
+  // Likely spools first: the reported material and the closest color.
+  const rank = spool => {
+    const entry = material(spool);
+    if (!reported?.type || !entry) return 1000;
+    return (baseType(entry.type) === baseType(reported.type) ? 0 : 500) + (reported.color ? colorDistance(entry.color, reported.color) : 0);
+  };
+  const draw = () => list.replaceChildren(...state.spools
+    .filter(spool => !spool.archived && matches(spool, search.value))
+    // Spools that can be chosen come first.
+    .sort((a, b) => Boolean(place(a.id)?.current && a.id !== current) - Boolean(place(b.id)?.current && b.id !== current) || rank(a) - rank(b) || a.id - b.id)
+    .map(spool => {
+      const where = place(spool.id);
+      const elsewhere = where?.current && where.slot + where.key !== slot + key;
+      return h('button', {type: 'button', class: 'pick', disabled: elsewhere, title: elsewhere ? 'Remove it from its slot first' : null, 'aria-pressed': String(chosen === spool.id), onclick: () => { chosen = spool.id; draw(); }},
+        swatch(material(spool)?.color), h('span', {class: 'grow'}, spoolTitle(spool),
+          elsewhere && h('div', {class: 'small muted'}, h('span', {class: 'tag'}, 'In use'), ' ' + where.text)),
+        h('span', {class: 'muted small'}, `${material(spool)?.type} · ${amount(spool.remaining, material(spool))}`));
+    }));
+  search.addEventListener('input', draw);
+  search.addEventListener('keydown', event => { if (event.key === 'Enter') event.preventDefault(); });
+  draw();
+  const tell = h('input', {type: 'checkbox', checked: true});
+  // The Kobra has no use for its rack while an ACE is connected, and refuses to change it.
+  const canTell = !(slot === EXTERNAL && key === state.kobra && hasAce(printer));
+  const dialog = openDialog(`Assign a spool to ${reported?.label ?? slot}`, h('div', {},
+    state.spools.some(spool => !spool.archived) ? [search, list] :
+      h('p', {}, 'You have no spools yet. ', h('button', {type: 'button', class: 'link', onclick: () => { dialog.close(); spoolDialog(); }}, 'Add a spool')),
+    canTell && h('label', {class: 'check'}, tell, 'Also set the color and material of this slot on the printer')),
+  {action: 'Assign spool', onsubmit: async () => chosen ? run({command: 'assign', printer: key, slot, spool: chosen, update_printer: canTell && tell.checked}) : 'Choose a spool.'});
+}
+
+function deleteDialog(heading, message, command) {
+  openDialog(heading, h('p', {style: 'margin:0'}, message), {action: 'Delete', danger: true, narrow: true, onsubmit: () => run(command)});
+}
+
+function usageDialog(entry, index) {
+  const line = entry.lines[index];
+  const select = h('select', {}, h('option', {value: 0}, 'No spool'),
+    state.spools.map(spool => h('option', {value: spool.id}, `${spoolTitle(spool)} (${grams(spool.remaining)} left)`)),
+    line.spool && !spoolById(line.spool) ? h('option', {value: line.spool}, line.spool_name + ' (deleted)') : null);
+  select.value = line.spool;
+  const amount = number(rounded(line.grams));
+  openDialog('Correct usage', h('div', {class: 'form'}, field('Spool', select, {wide: true}),
+    field('Used (g)', amount, {wide: true, hint: 'The difference goes back to the spool. Enter 0 to undo it.'})),
+  {action: 'Save correction', narrow: true, onsubmit: () => amount.value.trim() === '' ? 'Enter an amount in grams.' :
+    run({command: 'edit_usage', entry: entry.id, line: index, spool: Number(select.value), grams: read(amount)})});
+}
+
+function deleteUsageDialog(entry, index) {
+  const line = entry.lines[index], spool = spoolById(line.spool);
+  const refund = h('input', {type: 'checkbox', checked: true});
+  openDialog('Delete history entry?', h('div', {},
+    h('p', {style: 'margin-top:0'}, `Are you sure you want to delete ${entry.file ? `"${entry.file}"` : 'this entry'}, ${grams(line.grams)}? This can't be undone.`),
+    spool && line.grams > 0 && h('label', {class: 'check'}, refund, `Put the ${grams(line.grams)} back on ${spoolTitle(spool)}. Clear this if the filament was really used.`)),
+  {action: 'Delete', danger: true, narrow: true, onsubmit: () =>
+    run({command: 'delete_usage', entry: entry.id, line: index, refund: Boolean(spool) && refund.checked})});
+}
+
+// ---- views ----
+// A table row with buttons for [label, run, button properties]. A click on the row runs the first, a right click lists them all.
+function actionRow(actions, ...cells) {
+  const buttons = kind => actions.map(([label, action, props = {}]) =>
+    h('button', {...props, ...kind, class: `link ${props.class ?? ''}`, onclick: event => { event.stopPropagation(); closeMenu(); action(); }}, label));
+  return h('tr', {class: 'clickable', onclick: actions[0][1], oncontextmenu: event => {
+    closeMenu();
+    const menu = h('div', {id: 'menu', role: 'menu'}, buttons({role: 'menuitem'}));
+    document.body.append(menu);
+    menu.style.left = Math.max(4, Math.min(event.clientX, innerWidth - menu.offsetWidth - 4)) + 'px';
+    menu.style.top = Math.max(4, Math.min(event.clientY, innerHeight - menu.offsetHeight - 4)) + 'px';
+    menu.firstElementChild.focus();
+  }}, cells, h('td', {class: 'actions'}, buttons()));
+}
+const closeMenu = () => document.getElementById('menu')?.remove();
+// The web view's own menu has "Back", which leaves this page.
+document.addEventListener('contextmenu', event => event.preventDefault());
+document.addEventListener('pointerdown', event => { if (!event.target.closest('#menu')) closeMenu(); });
+document.addEventListener('scroll', closeMenu, true);
+window.addEventListener('blur', closeMenu);
+document.addEventListener('keydown', event => {
+  const menu = document.getElementById('menu');
+  if (!menu) return;
+  if (event.key === 'Escape' || event.key === 'Tab') closeMenu();
+  else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    const items = [...menu.querySelectorAll('button:enabled')];
+    const next = items.indexOf(document.activeElement) + (event.key === 'ArrowDown' ? 1 : -1);
+    items[(next + items.length) % items.length].focus();
+  } else return;
+  event.preventDefault();
+});
+
+function matches(spool, words) {
+  const entry = material(spool);
+  const haystack = [spoolTitle(spool), entry?.type, spool.location, spool.lot, spool.notes].join(' ').toLowerCase();
+  return words.toLowerCase().split(/\s+/).every(word => haystack.includes(word));
+}
+
+const EXTERNAL = '255:0'; // The Rack of the Kobra
+const hasAce = printer => printer.slots.some(slot => slot.id !== EXTERNAL);
+
+function slotCard(key, printer, slot) {
+  // Set as empty by the user, whatever the printer still has for the slot.
+  const empty = slot.id in (printer.empty ?? {});
+  if (empty) slot = {...slot, type: '', color: ''};
+  const spool = spoolById(printer.spools[slot.id]);
+  const entry = material(spool);
+  const print = state.prints[key];
+  const inUse = state.loaded[key] === slot.id;
+  const changing = state.changing[key]?.includes(slot.id);
+  const notes = [];
+  if (changing) {
+    notes.push(h('div', {class: 'small changing', role: 'status'}, h('i', {class: 'spinner'}), 'Changing the slot on the printer…'));
+  } else if (spool) {
+    const other = slot.type && (key === state.kobra ? entry.kobra_type !== slot.type : baseType(entry.type) !== baseType(slot.type));
+    if (other || (slot.type && slot.color && colorDistance(entry.color, slot.color) > 48))
+      notes.push(h('div', {class: 'small warn'}, swatchText('The printer has ' + slot.type, slot.color)));
+    // The Kobra says nothing about its rack while an ACE is connected, and not always without one.
+    else if (!slot.type && !(slot.id === EXTERNAL && key === state.kobra))
+      notes.push(h('div', {class: 'small warn'}, 'The printer reports no filament here.'));
+  }
+  if (spool) {
+    const planned = print?.plan.find(filament => filament.slot === slot.id);
+    if (planned) {
+      const used = print.lines.filter(line => line.slot === slot.id).reduce((sum, line) => sum + line.grams, 0);
+      if (planned.grams - used > spool.remaining)
+        notes.push(h('div', {class: 'small bad'}, `This print still needs ${amount(planned.grams - used, entry, planned.meters ? planned.meters * (planned.grams - used) / planned.grams : undefined)}.`));
+    }
+  }
+  const change = () => assignDialog(key, slot.id);
+  const clear = async extra => { const problem = await run({command: 'assign', printer: key, slot: slot.id, spool: 0, ...extra}); if (problem) toast(problem); };
+  // An ACE and an AMS notice by themselves that the filament is gone. The holder outside of them has no sensor.
+  const setEmpty = /^25[45]:/.test(slot.id) && !empty && !changing && (spool || slot.type) && h('button', {class: 'link small', title: 'Show this slot as empty until you assign a spool or the printer reports another one', onclick: () => clear({empty: true})}, 'Set empty');
+  return h('div', {class: inUse ? 'slot in-use' : 'slot'},
+    h('div', {class: 'bar small'}, h('span', {class: 'muted grow'}, slot.label), inUse && h('span', {class: 'tag'}, 'Loaded')),
+    spool ? [
+      h('div', {class: 'bar', style: 'flex-wrap:nowrap'}, swatch(entry.color), h('span', {class: 'name'}, spoolTitle(spool))),
+      h('div', {class: 'small muted'}, entry.type),
+      meter(spool),
+      h('div', {class: isLow(spool) ? 'small warn' : 'small'}, `${amount(spool.remaining, entry)} left`, isLow(spool) && ', running low'),
+      ...notes,
+      h('div', {class: 'actions'}, h('button', {class: 'link small', onclick: change}, 'Change spool'),
+        h('button', {class: 'link small', onclick: () => clear()}, 'Remove'), setEmpty),
+    ] : [
+      h('div', {class: 'bar', style: 'flex-wrap:nowrap'}, swatch(slot.color), h('span', {}, slot.type || 'Empty')),
+      h('div', {class: 'small muted'}, slot.type ? 'No spool assigned, so its usage is not subtracted.' : 'No spool assigned.'),
+      ...notes,
+      h('div', {class: 'actions'}, h('button', {class: 'link small', onclick: change}, 'Assign spool'), setEmpty),
+    ]);
+}
+const swatchText = (label, color) => h('span', {class: 'bar', style: 'gap:6px;display:inline-flex'}, label, color && swatch(color));
+
+function printersSection() {
+  const printers = Object.entries(state.printers).sort(([, a], [, b]) => a.name.localeCompare(b.name));
+  return h('section', {}, h('div', {class: 'bar'}, h('h2', {}, 'In your printers')),
+    printers.length ? printers.map(([key, printer]) => {
+      const print = state.prints[key];
+      const percent = print && Math.round(print.fraction * 100);
+      return h('div', {class: 'printer'},
+        h('div', {class: 'bar'}, h('h3', {}, printer.name),
+          print && h('span', {class: 'small muted'}, `Counting ${print.file || 'the current print'}` + (print.plan.length ? `, ${percent}%` : '')),
+          h('span', {class: 'grow'}),
+          !print && h('button', {class: 'link small', onclick: () => deleteDialog('Remove printer?',
+            `${printer.name} leaves this list, and the spools in it are no longer assigned to a slot. They stay in your supply with the amounts they have. The printer comes back by itself when Orc Slicer connects to it again.`, {command: 'forget_printer', printer: key})}, 'Remove printer')),
+        h('div', {class: 'slots'}, printer.slots.map(slot => slotCard(key, printer, slot))));
+    }) : h('div', {class: 'empty'}, h('h3', {}, 'No printer seen yet'),
+      h('p', {class: 'muted'}, 'Connect to your printer on the Device tab. Its slots then show up here, ready for you to assign spools.')));
+}
+
+function spoolsSection() {
+  const types = [...new Set(state.spools.map(spool => material(spool)?.type).filter(Boolean))].sort();
+  if (typeFilter && !types.includes(typeFilter)) typeFilter = '';
+  const active = state.spools.filter(spool => !spool.archived);
+  const shown = state.spools.filter(spool => (showArchived || !spool.archived) && (!typeFilter || material(spool)?.type === typeFilter) && matches(spool, query))
+    .sort((a, b) => title(material(a)).localeCompare(title(material(b))) || a.id - b.id);
+  const total = active.reduce((sum, spool) => sum + Math.max(0, spool.remaining), 0);
+  const value = active.reduce((sum, spool) => { const entry = material(spool); return sum + (entry?.price ? Math.max(0, spool.remaining) / entry.net_weight * entry.price : 0); }, 0);
+  if (!state.spools.length)
+    return h('section', {}, h('div', {class: 'bar'}, h('h2', {}, 'Your spools')), h('div', {class: 'empty'}, h('h3', {}, 'No spools yet'),
+      h('p', {class: 'muted'}, 'Add the spools you own, then assign them to printer slots. Orc Slicer subtracts what each print uses.'),
+      h('button', {onclick: () => spoolDialog()}, 'Add spool')));
+  return h('section', {},
+    h('div', {class: 'bar'}, h('h2', {}, 'Your spools'),
+      h('span', {class: 'muted small grow'}, `${active.length} ${active.length === 1 ? 'spool' : 'spools'}, ${(total / 1000).toFixed(2)} kg left` + (value ? `, worth about ${value.toFixed(2)}` : '')),
+      h('input', {type: 'search', id: 'search', placeholder: 'Search spools', 'aria-label': 'Search spools', value: query, oninput: event => { query = event.target.value; render(); }}),
+      h('select', {'aria-label': 'Material type', onchange: event => { typeFilter = event.target.value; render(); }},
+        h('option', {value: ''}, 'All types'), types.map(type => h('option', {value: type, selected: type === typeFilter ? '' : null}, type))),
+      state.spools.some(spool => spool.archived) && h('label', {class: 'check'}, h('input', {type: 'checkbox', checked: showArchived, onchange: event => { showArchived = event.target.checked; render(); }}), 'Archived'),
+      h('button', {onclick: () => spoolDialog()}, 'Add spool')),
+    shown.length ? h('div', {class: 'scroll'}, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'Spool'), h('th', {}, 'Type'), h('th', {}, 'Left'), h('th', {}, 'Where'), h('th', {}))),
+      h('tbody', {}, shown.map(spool => {
+        const entry = material(spool), where = place(spool.id);
+        const actions = [
+          ['Update amount', () => adjustDialog(spool)],
+          ['Edit', () => spoolDialog(spool)],
+          ['Delete', () => deleteDialog('Delete spool?',
+            `${spoolTitle(spool)} with ${grams(spool.remaining)} left will be removed. This can't be undone. To keep a finished spool on record, archive it from Edit instead.`,
+            {command: 'delete_spool', id: spool.id}), {class: 'danger', 'aria-label': `Delete ${spoolTitle(spool)}`}],
+        ];
+        return actionRow(actions,
+          h('td', {}, h('div', {class: 'cell'}, swatch(entry?.color), h('div', {}, spoolTitle(spool), h('div', {class: 'small muted'}, [spool.lot && `Lot ${spool.lot}`, spool.archived && 'Archived'].filter(Boolean).join(' · '))))),
+          h('td', {}, entry?.type),
+          h('td', {class: 'left'}, h('div', {class: isLow(spool) ? 'warn' : null}, `${amount(spool.remaining, entry)} of ${grams(spool.initial)}`), meter(spool)),
+          h('td', {}, where ? [h('span', {class: 'tag'}, 'In use'), ' ' + where.text] : spool.location || h('span', {class: 'muted'}, '—')));
+      })))) : h('div', {class: 'empty'}, h('p', {class: 'muted'}, 'No spool matches.'),
+        h('button', {class: 'quiet', onclick: () => { query = typeFilter = ''; render(); }}, 'Clear filters')));
+}
+
+function materialsView() {
+  if (!state.materials.length)
+    return h('div', {class: 'empty'}, h('h3', {}, 'No materials yet'), h('p', {class: 'muted'}, 'A material describes a product, such as one color of one brand. Spools of it share its details.'),
+      h('button', {onclick: () => materialDialog()}, 'Add material'));
+  const list = [...state.materials].sort((a, b) => title(a).localeCompare(title(b)));
+  return h('section', {}, h('div', {class: 'bar'}, h('h2', {class: 'grow'}, 'Materials'), h('button', {onclick: () => materialDialog()}, 'Add material')),
+    h('div', {class: 'scroll'}, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'Material'), h('th', {}, 'Type'), h('th', {}, 'Temperatures'), h('th', {}, 'Filament preset'), h('th', {class: 'num'}, 'Spools'), h('th', {}))),
+      h('tbody', {}, list.map(entry => {
+        const count = state.spools.filter(spool => spool.material === entry.id).length;
+        const temperatures = [entry.nozzle_temp && `Nozzle ${entry.nozzle_temp} °C`, entry.bed_temp && `bed ${entry.bed_temp} °C`].filter(Boolean).join(', ');
+        const actions = [
+          ['Add spool', () => spoolDialog({material: entry.id})],
+          ['Copy', () => materialDialog({...entry, id: undefined})],
+          ['Edit', () => materialDialog(entry)],
+          ['Delete', () => deleteDialog('Delete material?', `${title(entry)} will be removed. This can't be undone.`, {command: 'delete_material', id: entry.id}),
+            {class: 'danger', 'aria-label': `Delete ${title(entry)}`, disabled: count > 0, title: count ? 'Delete its spools first' : null}],
+        ];
+        return actionRow(actions,
+          h('td', {}, h('div', {class: 'cell'}, swatch(entry.color), h('div', {}, title(entry), h('div', {class: 'small muted'}, `${entry.net_weight} g, ${entry.diameter} mm`)))),
+          h('td', {}, entry.type), h('td', {}, temperatures || h('span', {class: 'muted'}, '—')), h('td', {}, entry.preset || h('span', {class: 'muted'}, '—')), h('td', {class: 'num'}, count));
+      })))));
+}
+
+function historyView() {
+  if (!state.history.length)
+    return h('div', {class: 'empty'}, h('h3', {}, 'No usage yet'), h('p', {class: 'muted'}, 'Finished and stopped prints are listed here with the filament they took from each spool.'));
+  const results = {finished: 'Finished', stopped: 'Stopped', manual: 'Entered by hand'};
+  return h('section', {}, h('div', {class: 'bar'}, h('h2', {}, 'Usage history')),
+    h('div', {class: 'scroll'}, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'When'), h('th', {}, 'Print'), h('th', {}, 'Spool'), h('th', {class: 'num'}, 'Used'), h('th', {}))),
+      h('tbody', {}, state.history.flatMap(entry => entry.lines.map((line, index) => {
+        const spool = spoolById(line.spool);
+        const printer = state.printers[entry.printer];
+        return h('tr', {},
+          h('td', {}, index ? '' : new Date(entry.time * 1000).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})),
+          h('td', {}, index ? '' : [entry.file || (entry.result === 'manual' ? 'Manual entry' : 'Unnamed print'), h('div', {class: 'small muted'}, [printer?.name, results[entry.result]].filter(Boolean).join(' · '),
+            entry.estimated && h('span', {class: 'warn', title: 'Orc Slicer did not see the end of this print, so the amount is an estimate.'}, ' · Estimated'))]),
+          h('td', {}, line.spool ? h('div', {class: 'cell'}, swatch(material(spool)?.color), spool ? spoolTitle(spool) : line.spool_name) : h('span', {class: 'warn'}, `No spool (${printer && line.slot ? slotLabel(printer, line.slot) : 'unknown slot'})`)),
+          h('td', {class: 'num'}, amount(line.grams, material(spool), line.meters || undefined)),
+          h('td', {class: 'actions'}, h('button', {class: 'link', onclick: () => usageDialog(entry, index)}, line.spool ? 'Correct' : 'Choose spool'),
+            h('button', {class: 'link danger', 'aria-label': `Delete ${entry.file || 'entry'}`, onclick: () => deleteUsageDialog(entry, index)}, 'Delete')));
+      }))))));
+}
+
+function render() {
+  if (!state) return;
+  const focused = document.activeElement?.id === 'search' ? document.activeElement.selectionStart : null;
+  document.querySelector('.tabs').replaceChildren(...Object.entries(VIEWS).map(([key, label]) =>
+    h('button', {role: 'tab', 'aria-selected': String(key === view), onclick: () => { view = key; render(); }}, label)));
+  document.getElementById('notices').replaceChildren(...(state.error ? [h('div', {class: 'notice bad-box', role: 'alert'}, state.error)] : []));
+  document.getElementById('view').replaceChildren(...(view === 'spools' ? [printersSection(), spoolsSection()] : [view === 'materials' ? materialsView() : historyView()]));
+  if (focused !== null) {
+    const search = document.getElementById('search');
+    search?.focus();
+    search?.setSelectionRange(focused, focused);
+  }
+  options('types', [...TYPES, ...state.materials.map(entry => entry.type)]);
+  options('makers', state.materials.map(entry => entry.manufacturer));
+  options('places', state.spools.map(spool => spool.location));
+}
+
+let onState = [];
+const afterState = callback => onState.push(callback);
+
+window.orca?.onMessage(message => {
+  if (message.type === 'state') {
+    state = message;
+    render();
+    const callbacks = onState;
+    onState = [];
+    callbacks.forEach(callback => callback());
+  } else if (message.type === 'result') {
+    waiting.get(message.request)?.(message.error);
+    waiting.delete(message.request);
+  } else if (message.type === 'presets') {
+    profiles = message.profiles;
+    options('presets', Object.keys(profiles));
+    checkProfile?.();
+  }
+  else if (message.type === 'notice') toast(message.text);
+  else if (message.type === 'ace_name') showAceName?.(message);
+  else if (message.type === 'catalog') showCatalog?.(message);
+});
+// The native side may still be registering its handler.
+(function hello(attempt) {
+  if (state || attempt > 40) return;
+  send({command: 'ready'});
+  setTimeout(() => hello(attempt + 1), 250);
+})(0);
+</script>
+</body>
+</html>

@@ -5,6 +5,7 @@
 #include "../../PluginJsonPy.hpp"
 #include "libslic3r/Utils.hpp"
 #include "slic3r/GUI/GUI.hpp"
+#include "slic3r/GUI/FilamentTracker.hpp"
 #include "slic3r/GUI/KobraCloudPrintHost.hpp"
 #include "slic3r/GUI/KobraFilamentSync.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
@@ -83,6 +84,11 @@ void PagesPluginCapability::RegisterBindings(pybind11::module_& module)
 void PagesPluginCapability::post_message(std::string message)
 {
     const auto id = identity();
+    if (id.plugin_key == "anycubic_cloud_any" && id.name == "Anycubic Cloud") {
+        GUI::FilamentTracker::on_kobra_message(message);
+        if (message.find("\"orc_print_started\"") != std::string::npos)
+            return;
+    }
     if (id.plugin_key == "anycubic_cloud_any" && id.name == "Anycubic Cloud" &&
         message.find("schnitt_print_target") != std::string::npos) {
         const auto target = nlohmann::json::parse(message, nullptr, false);

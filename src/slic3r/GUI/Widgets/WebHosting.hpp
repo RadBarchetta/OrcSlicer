@@ -19,6 +19,9 @@ wxString content_base_url();
 // injected page, a reload and a failed navigation alike, so a match alone is not a new document.
 bool is_content_url(const wxString& url);
 
+// Whether `url` is the blank page that a view shows before its content, which "Back" returns to.
+bool is_bootstrap_url(const wxString& url);
+
 // The window.orca bridge of plugin windows and docked panels. Pages tabs ship their own.
 const char* orca_bridge_script();
 

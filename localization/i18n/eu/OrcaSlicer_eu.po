@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: \n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-28 14:21+0800\n"
+"POT-Creation-Date: 2026-12-27 15:26+0800\n"
 "PO-Revision-Date: 2026-10-19 18:56+0200\n"
 "Last-Translator: Manu Goiogana <mgoiogana@gmail.com>\n"
 "Language-Team: \n"
@@ -2263,6 +2263,11 @@ msgstr ""
 "Ezin izan da Microsoft WebView2 Runtime instalatu.\n"
 "Zenbait eginbide, konfigurazio-laguntzailea barne, hutsik ager daitezke instalatu arte.\n"
 "Instalatu eskuz %1% helbidetik eta berrabiarazi Orca Slicer."
+
+# AI Translated
+#, boost-format
+msgid "Unable to create the data directory %1%: %2%"
+msgstr "Ezin izan da %1% datu-direktorioa sortu: %2%"
 
 #, c-format, boost-format
 msgid "Resources path does not exist or is not a directory: %s"
@@ -5362,10 +5367,6 @@ msgstr "Ezarri \"Dentsitate baxuko betegarriaren dentsitatea\" zero ez den balio
 # AI Translated
 msgid "Disable spiral vase mode and set top shell layers above zero to edit top shell thickness."
 msgstr "Desgaitu espiral formako loreontzi modua eta ezarri \"Goiko oskolaren geruzak\" zerotik gorako balio batean \"Goiko oskolaren lodiera\" editatzeko."
-
-# AI Translated
-msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
-msgstr "Desgaitu espiral formako loreontzi modua eta ezarri \"Beheko oskol-geruzak\" zerotik gorako balio batean \"Beheko oskolaren lodiera\" editatzeko."
 
 # AI Translated
 msgid "Set default acceleration above zero to edit acceleration for individual extrusion roles."
@@ -10509,6 +10510,11 @@ msgstr "Triangeluak: %1%\n"
 
 msgid "Use \"Fix Model\" to repair the mesh."
 msgstr "Erabili \"Konpondu modeloa\" sarea konpontzeko."
+
+#. TRN %1%: plate number, %2%: filament number, %3%: filament preset name, %4%: build plate type, such as "Textured PEI Plate"
+#, boost-format
+msgid "Plate %1%: filament %2% (%3%) has a bed temperature of 0 on the %4%. Filament presets use 0 for plates that do not suit the filament; if you did not set it on purpose, choose another plate."
+msgstr ""
 
 #, c-format, boost-format
 msgid "Plate %d: %s is not suggested for use printing filament %s (%s). If you still want to do this print job, please set this filament's bed temperature to a number that is not zero."
@@ -20726,8 +20732,8 @@ msgid "Infinite Y axis"
 msgstr "Y ardatz infinitua"
 
 # AI Translated
-msgid "Enable infinite Y axis for belt printers. When enabled, the Y axis build volume limit is effectively removed, allowing objects of any length to be printed along the belt direction."
-msgstr "Gaitu Y ardatz infinitua zinta-inprimagailuetarako. Gaituta dagoenean, Y ardatzeko inprimatze-bolumenaren muga kendu egiten da, eta edozein luzeratako objektuak inprima daitezke zintaren norabidean."
+msgid "Lets parts run past the end of the bed along the belt, so they can be longer than the bed. The edge where printing starts and the bed width are still checked."
+msgstr "Piezei zintaren norabidean ohearen amaieratik haratago joaten uzten die, ohea baino luzeagoak izan daitezen. Inprimaketa hasten den ertza eta ohearen zabalera egiaztatzen jarraitzen da."
 
 # AI Translated
 msgid "Belt tilt axis"
@@ -24967,14 +24973,8 @@ msgstr ""
 "Erabiltzailearen filamentu-aurrezarpenen multzoa.\n"
 "Besteekin parteka daiteke."
 
-msgid "Only display printers with changes to printer, filament, and process presets are displayed."
-msgstr "Inprimagailuaren, filamentuen edo prozesuen aurrezarpenetan aldaketak dituzten inprimagailuak bakarrik bistaratzen dira."
-
 msgid "Only display the filament names with changes to filament presets."
 msgstr "Bistaratu soilik filamentu-aurrezarpenetan aldaketak dituzten filamentu-izenak."
-
-msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
-msgstr "Erabiltzailearen inprimagailu-aurrezarpenak dituzten inprimagailu-izenak soilik bistaratuko dira, eta hautatzen duzun aurrezarpen bakoitza zip gisa esportatuko da."
 
 msgid ""
 "Only the filament names with user filament presets will be displayed,\n"
@@ -38350,3 +38350,17 @@ msgid ""
 msgstr ""
 "Saihestu okertzea\n"
 "Ba al zenekien ABS bezalako okertzeko joera duten materialak inprimatzean ohe beroaren tenperatura egoki igotzeak okertzeko probabilitatea murriztu dezakeela?"
+
+# AI Translated
+#~ msgid "Enable infinite Y axis for belt printers. When enabled, the Y axis build volume limit is effectively removed, allowing objects of any length to be printed along the belt direction."
+#~ msgstr "Gaitu Y ardatz infinitua zinta-inprimagailuetarako. Gaituta dagoenean, Y ardatzeko inprimatze-bolumenaren muga kendu egiten da, eta edozein luzeratako objektuak inprima daitezke zintaren norabidean."
+
+# AI Translated
+#~ msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
+#~ msgstr "Desgaitu espiral formako loreontzi modua eta ezarri \"Beheko oskol-geruzak\" zerotik gorako balio batean \"Beheko oskolaren lodiera\" editatzeko."
+
+#~ msgid "Only display printers with changes to printer, filament, and process presets are displayed."
+#~ msgstr "Inprimagailuaren, filamentuen edo prozesuen aurrezarpenetan aldaketak dituzten inprimagailuak bakarrik bistaratzen dira."
+
+#~ msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
+#~ msgstr "Erabiltzailearen inprimagailu-aurrezarpenak dituzten inprimagailu-izenak soilik bistaratuko dira, eta hautatzen duzun aurrezarpen bakoitza zip gisa esportatuko da."

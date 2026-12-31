@@ -95,9 +95,20 @@ const PluginCapabilityId kobra_cloud_page{
 
 } // namespace
 
+static std::shared_ptr<PagesPluginCapability> kobra_page()
+{
+    return std::dynamic_pointer_cast<PagesPluginCapability>(PluginManager::instance().get_plugin_capability(kobra_cloud_page));
+}
+
+void post_to_kobra_page(const std::string& message)
+{
+    if (const auto page = kobra_page())
+        page->post_message(message);
+}
+
 bool send_kobra_plugin_message(const std::string& message)
 {
-    const auto page = std::dynamic_pointer_cast<PagesPluginCapability>(PluginManager::instance().get_plugin_capability(kobra_cloud_page));
+    const auto page = kobra_page();
     if (!page)
         return false;
     try {

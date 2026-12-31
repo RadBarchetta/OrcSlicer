@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: OrcaSlicer 2.3.0-rc\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-28 14:21+0800\n"
+"POT-Creation-Date: 2026-12-27 15:26+0800\n"
 "PO-Revision-Date: \n"
 "Last-Translator: Krzysztof Morga <<tlumaczeniebs@gmail.com>>\n"
 "Language-Team: \n"
@@ -2337,6 +2337,11 @@ msgstr ""
 "Nie udało się zainstalować Microsoft WebView2 Runtime.\n"
 "Niektóre funkcje, w tym kreator konfiguracji, mogą być puste do czasu jego zainstalowania.\n"
 "Zainstaluj go ręcznie ze strony %1% i uruchom ponownie Orca Slicer."
+
+# AI Translated
+#, boost-format
+msgid "Unable to create the data directory %1%: %2%"
+msgstr "Nie można utworzyć folderu danych %1%: %2%"
 
 # AI Translated
 #, c-format, boost-format
@@ -5588,10 +5593,6 @@ msgstr "Ustaw niezerową gęstość wypełnienia albo użyj górnych lub dolnych
 # AI Translated
 msgid "Disable spiral vase mode and set top shell layers above zero to edit top shell thickness."
 msgstr "Wyłącz tryb wazy i ustaw „Górne warstwy powłoki” na wartość większą od zera, aby edytować grubość górnej powłoki."
-
-# AI Translated
-msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
-msgstr "Wyłącz tryb wazy i ustaw „Dolne warstwy powłoki” na wartość większą od zera, aby edytować grubość dolnej powłoki."
 
 # AI Translated
 msgid "Set default acceleration above zero to edit acceleration for individual extrusion roles."
@@ -10895,6 +10896,11 @@ msgstr "Trójkąty: %1%\n"
 # AI Translated
 msgid "Use \"Fix Model\" to repair the mesh."
 msgstr "Użyj opcji „Napraw model”, aby naprawić siatkę."
+
+#. TRN %1%: plate number, %2%: filament number, %3%: filament preset name, %4%: build plate type, such as "Textured PEI Plate"
+#, boost-format
+msgid "Plate %1%: filament %2% (%3%) has a bed temperature of 0 on the %4%. Filament presets use 0 for plates that do not suit the filament; if you did not set it on purpose, choose another plate."
+msgstr ""
 
 #, c-format, boost-format
 msgid "Plate %d: %s is not suggested for use printing filament %s (%s). If you still want to do this print job, please set this filament's bed temperature to a number that is not zero."
@@ -21525,8 +21531,8 @@ msgid "Infinite Y axis"
 msgstr "Nieskończona oś Y"
 
 # AI Translated
-msgid "Enable infinite Y axis for belt printers. When enabled, the Y axis build volume limit is effectively removed, allowing objects of any length to be printed along the belt direction."
-msgstr "Włącza nieskończoną oś Y w drukarkach taśmowych. Po włączeniu limit przestrzeni roboczej w osi Y zostaje w praktyce zniesiony, co pozwala drukować obiekty dowolnej długości w kierunku ruchu taśmy."
+msgid "Lets parts run past the end of the bed along the belt, so they can be longer than the bed. The edge where printing starts and the bed width are still checked."
+msgstr "Pozwala częściom wychodzić poza koniec stołu w kierunku ruchu taśmy, dzięki czemu mogą być dłuższe niż stół. Krawędź, od której zaczyna się druk, oraz szerokość stołu są nadal sprawdzane."
 
 # AI Translated
 msgid "Belt tilt axis"
@@ -25890,15 +25896,8 @@ msgstr ""
 "Profile filamentu.\n"
 "Można je udostępniać innym osobom."
 
-# AI Translated
-msgid "Only display printers with changes to printer, filament, and process presets are displayed."
-msgstr "Wyświetlane są jedynie drukarki ze zmienionymi profilami drukarki, filamentu i procesu."
-
 msgid "Only display the filament names with changes to filament presets."
 msgstr "Wyświetlone są jedynie nazwy filamentów, które zostały zmodyfikowane w ustawieniach."
-
-msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
-msgstr "Wyświetlane są tylko nazwy drukarek z ustawieniami użytkownika, wybrany zestaw zostanie wyeksportowany jako plik zip."
 
 msgid ""
 "Only the filament names with user filament presets will be displayed,\n"
@@ -39442,3 +39441,18 @@ msgid ""
 msgstr ""
 "Unikaj odkształceń\n"
 "Czy wiesz, że podczas drukowania filamentami podatnymi na odkształcenia, takimi jak ABS, odpowiednie zwiększenie temperatury podgrzewanej płyty może zmniejszyć prawdopodobieństwo odkształceń?"
+
+# AI Translated
+#~ msgid "Enable infinite Y axis for belt printers. When enabled, the Y axis build volume limit is effectively removed, allowing objects of any length to be printed along the belt direction."
+#~ msgstr "Włącza nieskończoną oś Y w drukarkach taśmowych. Po włączeniu limit przestrzeni roboczej w osi Y zostaje w praktyce zniesiony, co pozwala drukować obiekty dowolnej długości w kierunku ruchu taśmy."
+
+# AI Translated
+#~ msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
+#~ msgstr "Wyłącz tryb wazy i ustaw „Dolne warstwy powłoki” na wartość większą od zera, aby edytować grubość dolnej powłoki."
+
+# AI Translated
+#~ msgid "Only display printers with changes to printer, filament, and process presets are displayed."
+#~ msgstr "Wyświetlane są jedynie drukarki ze zmienionymi profilami drukarki, filamentu i procesu."
+
+#~ msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
+#~ msgstr "Wyświetlane są tylko nazwy drukarek z ustawieniami użytkownika, wybrany zestaw zostanie wyeksportowany jako plik zip."

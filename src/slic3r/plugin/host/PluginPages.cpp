@@ -2,6 +2,7 @@
 
 #include "libslic3r/AppConfig.hpp"
 #include "libslic3r/Utils.hpp"
+#include "slic3r/GUI/FilamentTracker.hpp"
 #include "slic3r/GUI/GUI.hpp"
 #include "slic3r/GUI/Notebook.hpp"
 #include "slic3r/GUI/GUI_App.hpp"
@@ -164,6 +165,13 @@ bool PluginPage::on_page_message(const std::string& kind, const nlohmann::json& 
         return false;
     if (!m_cap)
         return true;
+    // About the filament inventory, which the plugin knows nothing of.
+    if (is_embedded_anycubic_page(m_cap->identity()) && data.is_object() && data.value("type", nlohmann::json()) == "orc_rack_empty") {
+        auto* frame = GUI::wxGetApp().mainframe;
+        if (auto* tracker = frame ? frame->filament_tracker() : nullptr)
+            tracker->set_kobra_rack_empty();
+        return true;
+    }
 
     try {
         m_cap->on_message(data.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));

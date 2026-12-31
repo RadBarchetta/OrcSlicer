@@ -5,6 +5,7 @@
 #include "libslic3r/Thread.hpp"
 #include "libslic3r/Color.hpp"
 #include "FilamentBitmapUtils.hpp"
+#include "FilamentTracker.hpp"
 #include "GUI.hpp"
 #include "GUI_App.hpp"
 #include "GUI_Preview.hpp"
@@ -1531,7 +1532,8 @@ ShowType SelectMachineDialog::get_filament_mapping_show_type(MachineObject* obj_
     try {
         const auto& full_config = wxGetApp().preset_bundle->full_config();
         size_t total_ext_count = full_config.option<ConfigOptionFloats>("nozzle_diameter")->values.size();
-        if (total_ext_count < 2) {
+        if (total_ext_count < 2 ||
+            (obj_ && obj_->GetExtderSystem()->GetTotalExtderCount() == 1)) {
             return ShowType::RIGHT;
         }
 
@@ -3832,8 +3834,44 @@ void SelectMachineDialog::on_send_print()
         agent->track_update_property(dev_ota_str, obj_->get_ota_version());
     }
 
+    if (FilamentTracker* tracker = wxGetApp().mainframe ? wxGetApp().mainframe->filament_tracker() : nullptr)
+        tracker->expect_print(obj_->get_dev_id(), m_print_job->m_project_name, planned_filaments());
+
     replace_job(*m_worker, m_print_job);
     BOOST_LOG_TRIVIAL(info) << "print_job: start print job";
+}
+
+std::vector<PlannedFilament> SelectMachineDialog::planned_filaments() const
+{
+    std::vector<FilamentInfo> used;
+    if (m_print_type == PrintFromType::FROM_NORMAL) {
+        PartPlateList& plates = m_plater->get_partplate_list();
+        const auto     add    = [&used](PartPlate* plate) {
+            if (!plate)
+                return;
+            PlateData data;
+            data.parse_filament_info(plate->get_slice_result());
+            used.insert(used.end(), data.slice_filaments_info.begin(), data.slice_filaments_info.end());
+        };
+        if (m_print_plate_idx == PLATE_ALL_IDX)
+            for (int i = 0; i < plates.get_plate_count(); ++i)
+                add(plates.get_plate(i));
+        else
+            add(m_print_plate_idx >= 0 ? plates.get_plate(m_print_plate_idx) : plates.get_curr_plate());
+    } else if (m_print_plate_idx >= 0 && m_print_plate_idx < static_cast<int>(m_required_data_plate_data_list.size())) {
+        used = m_required_data_plate_data_list[m_print_plate_idx]->slice_filaments_info;
+    }
+
+    std::vector<PlannedFilament> plan;
+    for (const FilamentInfo& filament : used) {
+        const auto mapped = std::find_if(m_ams_mapping_result.begin(), m_ams_mapping_result.end(),
+                                         [&filament](const FilamentInfo& entry) { return entry.id == filament.id; });
+        // Without an AMS, everything comes from the spool holder.
+        const bool in_slot = mapped != m_ams_mapping_result.end() && !mapped->ams_id.empty() && !mapped->slot_id.empty();
+        plan.push_back({in_slot ? mapped->ams_id + ":" + mapped->slot_id : std::to_string(VIRTUAL_TRAY_MAIN_ID) + ":0", filament.used_g,
+                        filament.used_m});
+    }
+    return plan;
 }
 
 void SelectMachineDialog::clear_ip_address_config(wxCommandEvent& e)
@@ -4814,6 +4852,20 @@ void SelectMachineDialog::update_show_status(MachineObject* obj_)
         return;
     }
 
+    // Orca: Creality K-series agents publish their first status only when asked, and
+    // MachineObject::is_info_ready() counts those status pushes, so the request has to
+    // come before the readiness wait -- otherwise the dialog times out on a healthy printer.
+    if (m_pull_filament_pending && agent->needs_status_pull_before_ready()) {
+        m_pull_filament_pending = false;
+        if (agent->get_filament_sync_mode() == FilamentSyncMode::pull) {
+            wxBusyCursor busy;
+            if (agent->fetch_filament_info(obj_->get_dev_id())) {
+                m_ams_mapping_result.clear();
+                m_check_flag = false;
+            }
+        }
+    }
+
     if (!obj_->is_info_ready()) {
         if (is_timeout()) {
             m_ams_mapping_result.clear();
@@ -4942,7 +4994,8 @@ void SelectMachineDialog::update_show_status(MachineObject* obj_)
     // shows the actual count.
     int max_color = obj_->get_max_filament_color_count();
     if (max_color < 16) max_color = 16;
-    if (wxGetApp().preset_bundle->filament_presets.size() > (size_t)max_color && m_print_type != PrintFromType::FROM_SDCARD_VIEW) {
+    // Slicing resolves mixed colors to their source filaments. Only physical spools use printer slots.
+    if (m_print_type != PrintFromType::FROM_SDCARD_VIEW && wxGetApp().preset_bundle->num_physical_filaments() > static_cast<size_t>(max_color)) {
         if (!obj_->is_enable_ams_np && !obj_->is_enable_np)
         {
             show_status(PrintDialogStatus::PrintStatusColorQuantityExceed, {wxString::Format("%d", max_color)});

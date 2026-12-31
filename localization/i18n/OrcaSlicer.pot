@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-28 14:21+0800\n"
+"POT-Creation-Date: 2026-12-27 15:26+0800\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -2135,6 +2135,10 @@ msgid ""
 "The Microsoft WebView2 Runtime could not be installed.\n"
 "Some features, including the setup wizard, may appear blank until it is installed.\n"
 "Please install it manually from %1% and restart Orca Slicer."
+msgstr ""
+
+#, possible-boost-format
+msgid "Unable to create the data directory %1%: %2%"
 msgstr ""
 
 #, possible-c-format, possible-boost-format
@@ -4981,9 +4985,6 @@ msgid "Use nonzero sparse infill density or top or bottom shell layers to edit t
 msgstr ""
 
 msgid "Disable spiral vase mode and set top shell layers above zero to edit top shell thickness."
-msgstr ""
-
-msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
 msgstr ""
 
 msgid "Set default acceleration above zero to edit acceleration for individual extrusion roles."
@@ -9646,6 +9647,11 @@ msgid "Triangles: %1%\n"
 msgstr ""
 
 msgid "Use \"Fix Model\" to repair the mesh."
+msgstr ""
+
+#. TRN %1%: plate number, %2%: filament number, %3%: filament preset name, %4%: build plate type, such as "Textured PEI Plate"
+#, possible-boost-format
+msgid "Plate %1%: filament %2% (%3%) has a bed temperature of 0 on the %4%. Filament presets use 0 for plates that do not suit the filament; if you did not set it on purpose, choose another plate."
 msgstr ""
 
 #, possible-c-format, possible-boost-format
@@ -18478,7 +18484,7 @@ msgstr ""
 msgid "Infinite Y axis"
 msgstr ""
 
-msgid "Enable infinite Y axis for belt printers. When enabled, the Y axis build volume limit is effectively removed, allowing objects of any length to be printed along the belt direction."
+msgid "Lets parts run past the end of the bed along the belt, so they can be longer than the bed. The edge where printing starts and the bed width are still checked."
 msgstr ""
 
 msgid "Belt tilt axis"
@@ -22123,13 +22129,7 @@ msgid ""
 "Can be shared with others."
 msgstr ""
 
-msgid "Only display printers with changes to printer, filament, and process presets are displayed."
-msgstr ""
-
 msgid "Only display the filament names with changes to filament presets."
-msgstr ""
-
-msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
 msgstr ""
 
 msgid ""

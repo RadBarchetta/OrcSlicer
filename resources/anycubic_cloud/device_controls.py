@@ -47,17 +47,18 @@ def cloud_print_mapping(file_id, boxes, token):
             for slot in box["slots"]:
                 actual = slot.get("color")
                 index = slot.get("index")
-                if (slot.get("edit_status") != 2 and slot.get("type") == material
+                if (slot.get("edit_status") != 2 and same_material(material, slot.get("type"))
                         and type(index) is int and 0 <= index < 4
                         and isinstance(actual, list) and len(actual) == 3
                         and all(type(channel) is int for channel in actual + color)
                         and max(abs(a - b) for a, b in zip(actual, color)) <= 48):
-                    candidates.append((box_index * 4 + index, actual))
+                    candidates.append((box_index * 4 + index, actual, slot["type"] == material))
         exact = [slot for slot in candidates if slot[1] == color]
         matches = exact or candidates
+        matches = [slot for slot in matches if slot[2]] or matches
         if len(matches) != 1:
             raise ValueError(f"Set the sliced {material} filament color to uniquely match a loaded ACE slot.")
-        index, actual = matches[0]
+        index, actual, _same_name = matches[0]
         mapping.append({"ams_index": index, "ams_color": actual, "paint_color": actual,
                         "paint_index": paint["paint_index"], "material_type": material,
                         "filament_used": paint["filament_used"]})
@@ -189,6 +190,43 @@ def sliced_layers(data):
     return int(match[1]) if match else None
 
 
+def sliced_filament(data):
+    """Read the grams and meters that the slicer expects each filament of the plate to use."""
+    def used(marker):
+        start = data.rfind(marker)
+        if start < 0:
+            return []
+        try:
+            return [float(value) for value in data[start + len(marker):start + 4096].splitlines()[0].split(b",")]
+        except ValueError:
+            return []
+
+    grams = used(b"; filament used [g] =")
+    millimeters = used(b"; filament used [mm] =")
+    if len(millimeters) != len(grams):
+        millimeters = [0] * len(grams)
+    return [(weight, length / 1000) for weight, length in zip(grams, millimeters)]
+
+
+def announce_print(transport, name, usage, mapping):
+    """Tell the filament inventory which ACE slots a started print takes its filament from."""
+    page = api.get("_orc_page")
+    if page is None or not usage:
+        return
+    try:
+        slots = {}
+        if mapping and mapping.get("use_ams"):
+            slots = {entry["paint_index"]: entry["ams_index"] for entry in mapping["ams_box_mapping"]}
+        page.post_message({"type": "orc_print_started", "transport": transport, "file": name,
+                           "filaments": [{"slot": slots.get(index, -1), "grams": grams, "meters": meters}
+                                         for index, (grams, meters) in enumerate(usage) if grams > 0]})
+    except Exception as error:
+        # The print is already running, so this must not report it as failed.
+        import sys
+
+        print("Kobra: the filament of the print is not counted.", type(error).__name__, error, file=sys.stderr)
+
+
 def fill_print_gaps(job, metrics):
     """Replace missing or zero readings of an active job, marking the ones that are estimates."""
     for metric, value in metrics.items():
@@ -251,7 +289,11 @@ def install_cloud_print_mapping():
             boxes = [(index, box) for index, box in enumerate(reported) if connected_ace(box)]
             pending.mapping = cloud_print_mapping(file_id, boxes, token)
             pending.target = (int(file_id), target)
-            return original_start(file_id, target)
+            started = original_start(file_id, target)
+            sliced = api.get("_orc_uploaded_filament", {}).get(int(file_id))
+            if started[0] and sliced:
+                announce_print("cloud", *sliced, pending.mapping)
+            return started
         except ValueError as exc:
             return False, str(exc)
         except Exception:
@@ -259,6 +301,17 @@ def install_cloud_print_mapping():
         finally:
             pending.target = None
             pending.mapping = None
+
+    original_upload_bytes = api.get("upload_gcode_bytes")
+
+    def upload_gcode_bytes(data, name, on_progress=None):
+        result = original_upload_bytes(data, name, on_progress)
+        # Only the newest upload can be the one that is started next.
+        api["_orc_uploaded_filament"] = {int(result["file_id"]): (result["name"], sliced_filament(bytes(data)))}
+        return result
+
+    if callable(original_upload_bytes):
+        api["upload_gcode_bytes"] = upload_gcode_bytes
 
     # The cloud numbers each printing phase, including the leveling and feeding steps.
     api["ACTIVE_PROJECT_STATES"] = set(api["ACTIVE_PROJECT_STATES"]) | set(PRINT_ACTIVITIES) - {2, 3, 12}
@@ -382,6 +435,11 @@ def rack_spool(detail, live_boxes):
     return shelf if isinstance(shelf, dict) else {}
 
 
+def rack_reading(spool):
+    """The material and color of the Rack. The printer names an unknown material "?"."""
+    return {"type": None if spool.get("type") == "?" else spool.get("type"), "color": spool.get("color")}
+
+
 def print_totals(base):
     duration = str(base.get("print_totaltime") or "").strip()
     hours_minutes = re.fullmatch(r"(\d+)hour(\d+)min", duration)
@@ -431,7 +489,10 @@ def material_boxes(detail, live_boxes):
             if (not isinstance(color, list) or len(color) != 3 or
                     not all(type(component) is int and 0 <= component <= 255 for component in color)):
                 color = None
-            slots.append({"index": slot.get("index"), "material": slot.get("type"), "color": color})
+            # 2 is a slot without filament, which can still have a type.
+            empty = slot.get("edit_status") == 2
+            slots.append({"index": slot.get("index"), "material": None if empty else slot.get("type"),
+                          "color": None if empty else color})
         sensors = reported if any(type(reported.get(key)) in (int, float) for key in ("temp", "humidity")) else box
         # Workbench cloud detail tracks the active drying cycle. The live box
         # query can report an idle drying block even during an active cycle.
@@ -445,7 +506,8 @@ def material_boxes(detail, live_boxes):
     return result
 
 
-def read_live_boxes(state, printer, token):
+def read_live_report(state, printer, token, kind, order, read):
+    """Send a Cloud order and return what `read` finds in the printer's live answer, or None."""
     with state.lock:
         service = state.mqtt_service
         if not state.mqtt_connected or service is None or service.client is None:
@@ -454,33 +516,45 @@ def read_live_boxes(state, printer, token):
     topic = service._topic(printer)
     if not topic.endswith("/#"):
         return None
-    topic = topic[:-1] + "multiColorBox/#"
+    topic = topic[:-1] + kind + "/#"
     ready = api["threading"].Event()
-    boxes = []
+    found = []
 
     def receive(client_arg, userdata, message):
         try:
             report = api["json"].loads(message.payload)
-            data = report.get("data")
-            if (not message.retain and report.get("action") == "getInfo" and
-                    report.get("state") in ("success", "done") and isinstance(data, dict) and
-                    "multi_color_box" in data):
-                value = data["multi_color_box"]
-                if value is None or isinstance(value, (dict, list)):
-                    boxes.extend(box_entries(value))
+            if (not message.retain and report.get("state") in ("success", "done") and
+                    isinstance(report.get("data"), dict)):
+                value = read(report["action"], report["data"])
+                if value is not None:
+                    found.append(value)
                     ready.set()
-        except (ValueError, TypeError, AttributeError):
+        except (ValueError, TypeError, AttributeError, KeyError):
             pass
         service._on_message(client_arg, userdata, message)
 
     client.message_callback_add(topic, receive)
     try:
         response = api["_http_json"]("POST", api["SEND_ORDER_PATH"], {
-            "order_id": 1206, "printer_id": int(printer["id"]), "project_id": 0,
+            "printer_id": int(printer["id"]), **order,
         }, token=token, timeout=4)
-        return list(boxes) if response.get("code") == 1 and ready.wait(3) else None
+        return found[0] if response.get("code") == 1 and ready.wait(3) else None
     finally:
         client.message_callback_remove(topic)
+
+
+def read_live_boxes(state, printer, token):
+    def read(action, data):
+        value = data.get("multi_color_box", False)
+        return box_entries(value) if action == "getInfo" and (value is None or isinstance(value, (dict, list))) else None
+
+    return read_live_report(state, printer, token, "multiColorBox", {"order_id": 1206, "project_id": 0}, read)
+
+
+def read_live_rack(state, printer, token):
+    """Read the external spool, which the printer reports only while no ACE is connected."""
+    return read_live_report(state, printer, token, "extfilbox", {"order_id": 1230, "data": {}},
+                            lambda _action, data: data if data.get("type") else None)
 
 
 def light_report(payload):
@@ -791,7 +865,45 @@ def motion_idle(detail, printer):
             api["_as_int"](detail.get("device_status")) == 1 and not api["_print_in_progress"](printer))
 
 
-ACE_MATERIALS = ("PLA", "PETG", "ABS", "PACF", "PC", "ASA", "HIPS", "PA", "PLA SE")
+# The names Anycubic Slicer Next 2.0 offers for the Kobra S1 Max. It sends them as they are.
+ACE_MATERIALS = ("PLA", "PLA High Speed", "PLA+", "PLA Silk", "PLA Marble", "PLA Galaxy", "PLA Glow", "PLA Matte",
+                 "PLA Metal", "PETG", "ASA", "ABS", "TPU", "TPU 95A", "TPU for ACE", "PLA-CF", "PVA", "PA", "PA6-CF",
+                 "PETG-CF", "PET-CF", "PC", "PC-GF", "PC-CF", "PAHT-CF")
+# Names of earlier versions, which a slot can still have.
+OLD_ACE_MATERIALS = ("PACF", "HIPS", "PLA SE")
+
+
+def same_material(sliced, slot):
+    """Whether a slot holds the sliced filament type. A slot can name a variant, or the base of a composite."""
+    if not isinstance(sliced, str) or not isinstance(slot, str) or not sliced or not slot:
+        return False
+    if sliced == slot or slot.startswith((sliced + " ", sliced + "+")):
+        return True
+    # The ACE has no name for composites such as PA6-GF, so the slot is set to their base polymer.
+    base = re.match(r"[A-Z]+", sliced)
+    return sliced not in ACE_MATERIALS and bool(base) and base[0] == slot
+
+
+def slot_change(message):
+    """The slot that a request sets, with the material and color that it should have afterwards, or None."""
+    rack = message.get("operation") == "rack_save"
+    if message.get("operation") != "set_spool" and not rack:
+        return None
+    return {"rack": rack, "box": 0 if rack else message.get("box"), "slot": 0 if rack else message.get("slot"),
+            "material": message.get("material"), "color": message.get("color")}
+
+
+def slot_changed(change, boxes):
+    """Whether reported ACE boxes show the change."""
+    return any(isinstance(box, dict) and box.get("id") == change["box"] and any(
+        isinstance(slot, dict) and slot.get("index") == change["slot"] and slot.get("type") == change["material"] and
+        slot.get("color") == change["color"] for slot in box.get("slots") or []) for box in boxes or [])
+
+
+def announce_slot(page, change, state, **fields):
+    """Tell the Device and Filament pages about a slot that is "changing" or "changed"."""
+    if change:
+        page.post_message({"type": "orc_slot", "state": state, **change, **fields})
 
 
 def ace_order(message):
@@ -802,7 +914,7 @@ def ace_order(message):
         return 1215, {"type": {"rack_load": 1, "rack_unload": 2, "rack_finish": 3}[operation]}
     if operation == "rack_save":
         material, color = message.get("material"), message.get("color")
-        if (material in ACE_MATERIALS and isinstance(color, list) and len(color) == 3 and
+        if (material in ACE_MATERIALS + OLD_ACE_MATERIALS and isinstance(color, list) and len(color) == 3 and
                 all(type(value) is int and 0 <= value <= 255 for value in color)):
             return 1229, {"type": material, "color": color}
         return None
@@ -824,13 +936,16 @@ def ace_order(message):
         return 1208, {"id": index, "feed_status": {
             "slot_index": slot, "type": 1 if operation == "load" else 3}}
     material, color = message.get("material"), message.get("color")
-    if (operation == "set_spool" and material in ACE_MATERIALS and isinstance(color, list) and
+    if (operation == "set_spool" and material in ACE_MATERIALS + OLD_ACE_MATERIALS and isinstance(color, list) and
             len(color) == 3 and all(type(value) is int and 0 <= value <= 255 for value in color)):
         return 1211, {"id": index, "slots": [{"index": slot, "color": color, "type": material}]}
     return None
 
 
-def operate_ace(state, printer, token, order, box):
+SLOT_CHANGE_TIMEOUT = 20
+
+
+def operate_ace(state, printer, token, order, box, change=None):
     printer_id = int(printer["id"])
     detail = read_details(printer_id, token)
     if detail is None or not motion_idle(detail, printer):
@@ -865,6 +980,12 @@ def operate_ace(state, printer, token, order, box):
     response = api["_http_json"]("POST", api["SEND_ORDER_PATH"], body, token=token, timeout=6)
     if response.get("code") != 1:
         return "ace_refused"
+    if change and not rack:
+        deadline = time.monotonic() + SLOT_CHANGE_TIMEOUT
+        while time.monotonic() < deadline:
+            if slot_changed(change, read_live_boxes(state, printer, token)):
+                return "ace_slot_set"
+            time.sleep(0.5)
     return "rack_requested" if rack else "ace_requested"
 
 
@@ -1259,6 +1380,7 @@ def dispatch_filament_sync(page, message):
 def dispatch(page, message):
     state = api["STATE"]
     action = message["type"]
+    api["_orc_page"] = page
     install_lan_print_bridge()
     if action == "schnitt_filament_sync":
         dispatch_filament_sync(page, message)
@@ -1403,7 +1525,11 @@ def dispatch(page, message):
                     post(outcome)
                 return
             if is_ace:
-                status = operate_ace(state, printer, token, *ace)
+                change = slot_change(message)
+                announce_slot(page, change, "changing")
+                status = operate_ace(state, printer, token, *ace, change)
+                if status == "ace_slot_set":
+                    announce_slot(page, change, "changed")
                 if status == "ace_requested" and message.get("operation") in ("start_drying", "stop_drying"):
                     post("ace_drying_requested", box=message["box"],
                          enabled=message["operation"] == "start_drying")
@@ -1444,6 +1570,11 @@ def dispatch(page, message):
                 # The plugin raises RuntimeError for HTTP errors, such as an order refused during a print.
                 live_boxes = None
             spool = rack_spool(detail, live_boxes)
+            if live_boxes is not None and not spool.get("type") and not any(map(connected_ace, live_boxes)):
+                try:
+                    spool = read_live_rack(state, printer, token) or spool
+                except (OSError, RuntimeError, ValueError):
+                    pass
             nozzle_reading = cloud_nozzle(printer, token) if online else None
             post("ok", printer_id=printer_id, model=detail.get("model") or printer.get("model"),
                  firmware=base.get("firmware_version"), cn=base.get("description"),
@@ -1452,7 +1583,7 @@ def dispatch(page, message):
                  heater_limits={heater: heater_limits(detail, heater) for heater in HEATER_FIELDS},
                  motion_ready=motion_idle(detail, printer), nozzle=nozzle_reading,
                  material_boxes=material_boxes(detail, live_boxes),
-                 rack={"type": spool.get("type"), "color": spool.get("color")})
+                 rack=rack_reading(spool))
         except Exception as error:
             post("failed", **(lifetime_totals(printer_id) if action == "schnitt_device_info" else
                               {"detail": str(error)[:200]} if is_speed else {}))
@@ -1693,7 +1824,7 @@ class KobraLan:
                 break
             if not isinstance(report, dict):
                 continue
-            accepted = (None, 0, 200) if report.get("type") == "properties" else (200,)
+            accepted = (None, 0, 200) if report.get("type") in ("properties", "extfilbox") else (200,)
             if report.get("code") in accepted and isinstance(report.get("data"), dict):
                 if report["type"] in ("print", "properties"):
                     # Progress and settings arrive in separate print reports, and properties one at a time.
@@ -1705,26 +1836,39 @@ class KobraLan:
                 return report
         return None
 
-    def refresh(self):
+    def refresh(self, needed=None):
+        """Read the printer's state. With `needed`, return as soon as those reports are there."""
         types = {"info": "query", "tempature": "query", "fan": "query", "light": "query",
-                 "multiColorBox": "getInfo", "axis": "query", "extfilbox": "query"}
+                 "multiColorBox": "getInfo", "axis": "query",
+                 "extfilbox": "getInfo"}  # Answered as "reportInfo", but that is not a request
         for kind, action in types.items():
             self.publish(kind, action, {})
         # The same list as Anycubic Slicer Next. Some firmware does not answer it over LAN.
         self.publish("properties", "read", ["assistant_settings", "hardware_settings", "hotbed_settings",
                                             "option_settings", "head_channel_count", "camera"])
-        self.collect(2.5, lambda _report: types.keys() <= self.reports.keys())
+
+        def answered(_report):
+            if needed:
+                return needed <= self.reports.keys()
+            missing = types.keys() - self.reports.keys()
+            # The printer has nothing to say about the Rack while an ACE is connected.
+            boxes = box_entries((self.reports.get("multiColorBox") or {}).get("multi_color_box"))
+            return not missing or missing == {"extfilbox"} and any(map(connected_ace, boxes))
+
+        self.collect(2.5, answered)
         if "info" not in self.reports:
             raise OSError("The printer did not report its LAN status.")
+        if needed:
+            return
         if "hardware_settings" not in self.reports.get("properties", {}) and self.idle():
             # Without an answer, every refresh waits, so this is short and skipped while a print is polled.
             self.collect(0.5, lambda _report: "hardware_settings" in self.reports.get("properties", {}))
-        needed = {"progress", "total_layers", "remaining"}
+        wanted = {"progress", "total_layers", "remaining"}
         job = self.reports["info"].get("project")
-        if job and not needed <= print_metrics(self.reports.get("print"), job).keys():
+        if job and not wanted <= print_metrics(self.reports.get("print"), job).keys():
             # The printer answers this query only while a job exists.
             self.publish("print", "query", {})
-            self.collect(1, lambda _report: needed <= print_metrics(self.reports.get("print"), job).keys())
+            self.collect(1, lambda _report: wanted <= print_metrics(self.reports.get("print"), job).keys())
 
     def idle(self):
         return self.reports["info"].get("state") in ("free", "idle")
@@ -1746,7 +1890,8 @@ class KobraLan:
         position = self.position()
         rack = rack_spool(self.reports.get("extfilbox") or {}, boxes)
         if not rack:
-            rack = (self.reports.get("extfilbox") or {}).get("extfilbox") or {}
+            rack = self.reports.get("extfilbox") or {}
+            rack = rack.get("extfilbox") or rack
         return {
             "model": info.get("model") or self.discovery.get("modelName"),
             "firmware": info.get("version"), "cn": self.discovery.get("cn"),
@@ -1842,7 +1987,10 @@ class KobraLan:
         if not requested:
             raise ValueError("Invalid material command.")
         order, payload = requested
-        actions = {1207: "setDry", 1208: "feedFilament", 1211: "setInfo"}
+        change = slot_change(message)
+        if change:
+            return self.set_slot(order, payload, change)
+        actions = {1207: "setDry", 1208: "feedFilament"}
         if order not in actions:
             raise ValueError("This rack command is unavailable on LAN.")
         boxes = self.snapshot()["material_boxes"]
@@ -1851,6 +1999,51 @@ class KobraLan:
         if order == 1207 and payload["drying_status"].get("target_temp", 0) > 55:
             raise ValueError("Choose a drying temperature of 55 °C or lower.")
         return self.command("multiColorBox", actions[order], {"multi_color_box": [payload]})
+
+    def set_slot(self, order, payload, change):
+        """Set the material and color of a slot, and return as soon as the printer reports them."""
+        boxes = self.snapshot()["material_boxes"]
+        if change["rack"]:
+            if boxes:
+                raise ValueError("The Rack can be set when no ACE is connected.")
+            kind, query, data = "extfilbox", "getInfo", payload
+        else:
+            if not any(box["index"] == change["box"] for box in boxes):
+                raise ValueError("The selected ACE is unavailable.")
+            kind, query, data = "multiColorBox", "getInfo", {"multi_color_box": [payload]}
+
+        def shown(report):
+            values = report.get("data")
+            if report.get("type") != kind or report.get("code") not in (None, 0, 200) or not isinstance(values, dict):
+                return False
+            if change["rack"]:
+                values = values.get("extfilbox") or values
+                return values.get("type") == change["material"] and values.get("color") == change["color"]
+            return slot_changed(change, box_entries(values.get("multi_color_box")))
+
+        def refused(report):
+            # The Rack answers with a message ID of its own.
+            return ((change["rack"] or report.get("msgid") == request) and report.get("type") == kind and
+                    (report.get("state") == "failed" or report.get("code") not in (None, 0, 200)))
+
+        request = self.publish(kind, "setInfo", data)
+        deadline = time.monotonic() + SLOT_CHANGE_TIMEOUT
+        while time.monotonic() < deadline:
+            # Firmware need not answer the change itself, so ask for the slots too.
+            self.publish(kind, query, {})
+            report = self.collect(1, lambda report: refused(report) or shown(report))
+            if report is None:
+                continue
+            if refused(report):
+                raise ValueError(f"The printer refused {change['material']} for this slot (code {report.get('code')}).")
+            if change["rack"]:
+                self.reports[kind] = report["data"]
+            for box in box_entries((self.reports.get("multiColorBox") or {}).get("multi_color_box")):
+                for slot in box.get("slots") or []:
+                    if not change["rack"] and box.get("id") == change["box"] and slot.get("index") == change["slot"]:
+                        slot.update(type=change["material"], color=change["color"])
+            return True
+        return False
 
     def job_action(self, action):
         project = self.reports["info"].get("project") or {}
@@ -2046,13 +2239,20 @@ def dispatch_lan(page, message):
             with KobraLan(address) as printer:
                 confirmed = None
                 operation = message.get("operation")
-                printer.refresh()
+                change = slot_change(message) if action == "schnitt_device_ace" else None
+                announce_slot(page, change, "changing", transport="lan")
+                printer.refresh({"info", "multiColorBox"} if change else None)
                 if operation == "job":
                     confirmed = printer.job_action(message.get("name"))
                 elif action == "schnitt_device_motion":
                     confirmed = printer.move(message)
                 elif action == "schnitt_device_ace":
                     confirmed = printer.material_action(message)
+                    if change:
+                        if confirmed and api.get("_orc_lan_mode") is mode:
+                            announce_slot(page, change, "changed", transport="lan")
+                        # The rest of the readings, which the change did not wait for.
+                        printer.refresh()
                 elif action == "schnitt_device_fan":
                     confirmed = printer.set_control("fan", message.get("fan"), message.get("speed"))
                 elif action == "schnitt_device_temperature":
@@ -2073,7 +2273,7 @@ def dispatch_lan(page, message):
                 "heater_limits": {heater: [1, limit] for heater, limit in KOBRA_HEATER_MAX.items()},
                 "motion_ready": snapshot["state"] in ("free", "idle"),
                 "control_telemetry": snapshot["readings"], "material_boxes": snapshot["material_boxes"],
-                "rack": {"type": rack.get("type"), "color": rack.get("color")},
+                "rack": rack_reading(rack),
                 "nozzle": snapshot["nozzle"], "coordinates": snapshot["position"], "confirmed": confirmed,
             }
             if api.get("_orc_lan_mode") is mode and page._schnitt_lan_busy is claim:
@@ -2315,13 +2515,14 @@ def lan_print_mapping(data, material_boxes):
         for box in material_boxes:
             for slot in box["slots"]:
                 actual = slot.get("color")
-                if slot.get("material") == material and actual and max(
+                if same_material(material, slot.get("material")) and actual and max(
                         abs(a - b) for a, b in zip(color, actual)) <= 48:
-                    matches.append((box["index"] * 4 + slot["index"], actual))
+                    matches.append((box["index"] * 4 + slot["index"], actual, slot["material"] == material))
         matches = [slot for slot in matches if slot[1] == color] or matches
+        matches = [slot for slot in matches if slot[2]] or matches
         if len(matches) != 1:
             raise ValueError(f"Match the sliced {material} color to exactly one loaded ACE slot.")
-        index, actual = matches[0]
+        index, actual, _same_name = matches[0]
         mapping.append({"paint_index": paint["paint_index"], "ams_index": index,
                         "paint_color": color, "ams_color": actual, "material_type": material})
     return {"use_ams": True, "ams_box_mapping": mapping}
@@ -2401,6 +2602,7 @@ def install_lan_print_bridge():
                         current = printer.snapshot()["job"]
                         if not current["active"] or current["name"] != stored:
                             raise ValueError("The file uploaded, but the printer did not confirm print start.")
+                    announce_print("lan", stored, sliced_filament(data), mapping)
             request._send_json(201, {"done": True, "files": {"local": {
                 "name": stored, "origin": "local", "path": stored}}})
         except ValueError as error:

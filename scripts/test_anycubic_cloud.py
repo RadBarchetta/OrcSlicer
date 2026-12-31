@@ -66,6 +66,32 @@ class TestAnycubicCloud(TestCase):
             with self.subTest(code=code):
                 self.assertEqual(find([{"printer_id": 7, "print_status": code}], 7) is not None, active)
 
+    def test_started_cloud_print_reports_its_filament(self):
+        page = SimpleNamespace(post_message=Mock())
+        self.api["_orc_page"] = page
+        self.api["_upload_gcode_common"] = Mock(return_value={"file_id": 31, "name": NAME, "size": 9})
+        self.api["upload_gcode_bytes"](b"; filament used [mm] = 1300, 2100\n; filament used [g] = 4.00, 6.50\n", NAME)
+        self.state.printer["model"] = "Anycubic Kobra S1 Max"
+        slots = [{"index": index, "type": "PLA", "color": [index, 0, 0]} for index in range(4)]
+        paints = [{"paint_index": index, "paint_color": [3 - index, 0, 0], "material_type": "PLA", "filament_used": 1}
+                  for index in range(2)]
+
+        def http(_method, path, *_args, **_kwargs):
+            if "printer/info" in path:
+                return {"code": 1, "data": {"id": 7, "device_status": 1,
+                                            "multi_color_box": [{"id": 0, "status": 1, "slots": slots}]}}
+            if path == "/work/index/files":
+                return {"data": [{"id": 31, "gcode_id": 5}]}
+            if "infoFdm" in path:
+                return {"data": {"file_id": 31, "slice_param": {"paint_infos": paints}}}
+            return {"code": 1}
+
+        self.api["_http_json"] = http
+        self.api["select_printer_by_id"] = lambda _id: self.state.printer
+        self.assertEqual(self.api["start_print"](31, 7)[0], True)
+        self.assertEqual(page.post_message.call_args.args[0]["filaments"],
+                         [{"slot": 3, "grams": 4.0, "meters": 1.3}, {"slot": 2, "grams": 6.5, "meters": 2.1}])
+
     def test_refused_ace_order_does_not_hide_the_totals(self):
         def http(_method, path, *_args, **_kwargs):
             if "printer/info" in path:
@@ -115,6 +141,49 @@ class TestAnycubicCloud(TestCase):
         self.scope["install_lan_print_bridge"] = Mock()
         self.scope["dispatch"](page, {"printer_id": 7, **message})
         return page.post_message.call_args.args[0], sent
+
+    def test_cloud_slot_change_ends_when_the_printer_shows_it(self):
+        box = {"id": 0, "slots": [{"index": 1, "type": "PLA Silk", "color": [1, 2, 3]}]}
+        shown = {"id": 0, "status": 1, "slots": [{"index": 1, "type": "PLA", "color": [1, 2, 3]}]}
+        changed = {**shown, "slots": box["slots"]}
+        self.api["_http_json"] = Mock(return_value={"code": 1})
+        self.api["_print_in_progress"] = Mock(return_value=False)
+        change = self.scope["slot_change"]({"operation": "set_spool", "box": 0, "slot": 1, "material": "PLA Silk", "color": [1, 2, 3]})
+        self.scope.update(read_details=Mock(return_value={}), motion_idle=Mock(return_value=True),
+                          time=SimpleNamespace(monotonic=self.scope["time"].monotonic, sleep=Mock()))
+
+        def result(*reports):
+            self.scope["read_live_boxes"] = Mock(side_effect=reports)
+            return self.scope["operate_ace"](self.state, self.state.printer, "token", 1211, box, change)
+
+        self.assertEqual(result([shown], [shown], None, [changed]), "ace_slot_set")
+        self.scope["SLOT_CHANGE_TIMEOUT"] = -1
+        self.assertEqual(result([shown]), "ace_requested")
+
+    def test_cloud_reads_the_rack_when_no_ace_is_connected(self):
+        rack = {"type": "PETG", "color": [4, 5, 6], "loaded": 0}
+        for boxes, expected in (([], "PETG"), ([{"id": 0, "status": 1, "slots": [{"index": 0, "type": "PLA"}]}], None)):
+            callbacks, orders = {}, []
+            service = self.state.mqtt_service = MagicMock()
+            service._topic.return_value = "printer/#"
+            service.client.message_callback_add.side_effect = callbacks.__setitem__
+            self.state.mqtt_connected = True
+
+            def http(_method, path, body=None, **_kwargs):
+                if "printer/info" in path:
+                    return {"code": 1, "data": {"id": 7, "device_status": 1, "external_shelves": {"type": None, "color": None}}}
+                order = (body or {}).get("order_id")
+                orders.append(order)
+                answer = {1206: ("multiColorBox", "getInfo", {"multi_color_box": boxes}), 1230: ("extfilbox", "reportInfo", rack)}.get(order)
+                if answer:
+                    kind, action, data = answer
+                    payload = json.dumps({"action": action, "state": "success", "code": 200, "data": data})
+                    callbacks["printer/" + kind + "/#"](None, None, SimpleNamespace(payload=payload, retain=False))
+                return {"code": 1}
+
+            self.scope.update(request_chamber_temperature=Mock(), request_fan_speeds=Mock())
+            result = self.details(http)
+            self.assertEqual((result["status"], result["rack"]["type"], 1230 in orders), ("ok", expected, not boxes))
 
     def test_print_speed_goes_to_the_active_job(self):
         self.api["get_projects"] = Mock(return_value=[{"id": 5, "printer_id": 7, "print_status": 1}])

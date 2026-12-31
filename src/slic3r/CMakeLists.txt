@@ -150,6 +150,10 @@ set(SLIC3R_GUI_SOURCES
     GUI/WebDialog.hpp
     GUI/DockPanel.cpp
     GUI/DockPanel.hpp
+    GUI/FilamentPanel.cpp
+    GUI/FilamentPanel.hpp
+    GUI/FilamentTracker.cpp
+    GUI/FilamentTracker.hpp
     GUI/WebPanel.cpp
     GUI/WebPanel.hpp
     GUI/Widgets/WebHosting.cpp
@@ -770,6 +774,10 @@ set(SLIC3R_GUI_SOURCES
     Utils/EmbossStyleManager.hpp
     Utils/ESP3D.cpp
     Utils/ESP3D.hpp
+    Utils/FilamentCatalog.cpp
+    Utils/FilamentCatalog.hpp
+    Utils/FilamentInventory.cpp
+    Utils/FilamentInventory.hpp
     Utils/FileHelp.cpp
     Utils/FileHelp.hpp
     Utils/FixModelByCgal.cpp
