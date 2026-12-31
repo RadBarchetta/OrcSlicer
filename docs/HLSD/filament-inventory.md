@@ -59,7 +59,8 @@ plugin announces its changes to both with `orc_slot` messages. The assignment it
 
 A print sent from Orc Slicer has a plan: the grams per filament from the slicer, with the slot of each filament. A
 spool is charged its plan times the progress of the print, so a stopped print costs only what it used. Progress never
-moves a charge backwards. When a spool is changed during a print, each spool pays for its own part.
+moves a charge backwards. A print that is stopped before its progress moves costs what the printer counted, and is in the
+history even if that is nothing. When a spool is changed during a print, each spool pays for its own part.
 
 A print started elsewhere has no plan. The Kobra reports a filament length, and Bambu Cloud the weight of the whole
 print. Both are charged to the slot that is loaded at that time, so a multicolor print is approximate. A Bambu printer

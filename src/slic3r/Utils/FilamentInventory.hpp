@@ -121,6 +121,8 @@ struct TrackedPrint
     double                       reported = 0; // Like `fraction`, without the guesses about what went on unseen
     double                       length   = 0; // mm, the longest that the printer reported
     double                       counted = 0; // What the counter in PrintReport showed when last charged, without a plan
+    std::int64_t                 idle_seen = 0; // When the printer was last seen without a job before it reported this one
+    std::string                  loaded_slot;   // The last one that the printer reported
     std::vector<PlannedFilament> plan;  // Empty for a print that was not sent from here
     std::vector<UsageLine>       lines; // What has been charged so far
 };
@@ -136,6 +138,7 @@ struct EndedPrint
 // One status report of a printer.
 struct PrintReport
 {
+    std::int64_t idle_since = 0; // When the printer was first seen without a job, 0 for just now
     bool        active = false;
     std::string key;          // "<source>:<name>", changes when another job runs. Empty when unknown.
     std::string file;
@@ -217,6 +220,7 @@ private:
     void charge(const std::string& printer, TrackedPrint& print, const std::string& slot, double grams, double meters);
     // Charges what the plan says is used by now. Skips amounts too small to be worth a save, unless `all`.
     bool charge_plan(const std::string& printer, TrackedPrint& print, bool all = false);
+    void charge_start(const std::string& printer, TrackedPrint& print);
     // Deals with a job that a printer reports while no print is tracked. Returns false when it is a new one.
     bool resume_print(const std::string& printer, const PrintReport& report, std::int64_t now);
     void finish_print(const std::string& printer, bool completed, bool estimated, std::int64_t now);

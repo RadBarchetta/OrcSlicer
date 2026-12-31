@@ -439,9 +439,9 @@ void FilamentTracker::handle_kobra_message(const json& message)
             m_idle_since.erase(KOBRA);
             changed |= m_inventory.report_print(KOBRA, *update.report, time);
         } else {
-            const std::int64_t since = m_idle_since.emplace(KOBRA, time).first->second;
-            if (time - since >= IDLE_CONFIRMED)
-                changed |= m_inventory.report_print(KOBRA, *update.report, since);
+            update.report->idle_since = m_idle_since.emplace(KOBRA, time).first->second;
+            if (time - update.report->idle_since >= IDLE_CONFIRMED)
+                changed |= m_inventory.report_print(KOBRA, *update.report, time);
         }
     }
     if (!update.slot_state.empty())

@@ -182,7 +182,8 @@ json to_json(const TrackedPrint& p)
     for (const PlannedFilament& filament : p.plan)
         plan.push_back({{"slot", filament.slot}, {"grams", filament.grams}, {"meters", filament.meters}});
     return {{"file", p.file}, {"key", p.key}, {"started", p.started}, {"last_seen", p.last_seen}, {"fraction", p.fraction},
-            {"reported", p.reported}, {"length", p.length}, {"counted", p.counted}, {"plan", std::move(plan)}, {"lines", to_json(p.lines)}};
+            {"reported", p.reported}, {"length", p.length}, {"counted", p.counted}, {"idle_seen", p.idle_seen},
+            {"loaded_slot", p.loaded_slot}, {"plan", std::move(plan)}, {"lines", to_json(p.lines)}};
 }
 
 TrackedPrint print_from(const json& j)
@@ -196,6 +197,8 @@ TrackedPrint print_from(const json& j)
     p.reported   = value_or(j, "reported", p.fraction);
     p.length     = value_or(j, "length", p.length);
     p.counted    = value_or(j, "counted", p.counted);
+    p.idle_seen  = value_or(j, "idle_seen", p.idle_seen);
+    p.loaded_slot = value_or(j, "loaded_slot", p.loaded_slot);
     for (const json& filament : array_or_empty(j, "plan"))
         p.plan.push_back({value_or<std::string>(filament, "slot", ""), value_or(filament, "grams", 0.), value_or(filament, "meters", 0.)});
     p.lines = lines_from(array_or_empty(j, "lines"));
@@ -809,6 +812,22 @@ bool FilamentInventory::charge_plan(const std::string& printer, TrackedPrint& pr
     return charged;
 }
 
+// Charges a print that ended before its progress moved with what the printer counted, which can be nothing.
+void FilamentInventory::charge_start(const std::string& printer, TrackedPrint& print)
+{
+    auto planned = std::find_if(print.plan.begin(), print.plan.end(), [&](const auto& filament) { return filament.slot == print.loaded_slot; });
+    if (planned == print.plan.end())
+        planned = print.plan.begin();
+    double meters = print.length / 1000;
+    double total  = 0;
+    for (const PlannedFilament& filament : print.plan)
+        total += filament.meters;
+    // A counter that is far ahead of the progress is that of another job.
+    if (!(planned->meters > 0) || meters > total / 2)
+        meters = 0;
+    charge(printer, print, planned->slot, meters * planned->grams / std::max(planned->meters, 1e-6), meters);
+}
+
 void FilamentInventory::start_print(const std::string& printer, const std::string& file, std::vector<PlannedFilament> plan, std::int64_t now)
 {
     reload_if_changed();
@@ -862,13 +881,17 @@ bool FilamentInventory::report_print(const std::string& printer, const PrintRepo
         TrackedPrint& print = it->second;
         if (print.last_seen == 0) {
             // The printer has not started yet. Its state is that of the previous job.
+            const bool watched = print.idle_seen > 0 && now - print.idle_seen <= MAX_REPORT_GAP;
+            print.idle_seen    = now;
             if (now - print.started < START_TIMEOUT)
                 return changed;
-            print.fraction = 1;
-            finish_print(printer, true, true, now);
+            // Watched all along, the printer never ran it. Otherwise it may have finished while the app was closed.
+            print.fraction = watched ? 0 : 1;
+            finish_print(printer, !watched, true, now);
         } else {
-            const double       seen = static_cast<double>(print.last_seen - print.started);
-            const std::int64_t gap  = now - print.last_seen;
+            const std::int64_t ended = report.idle_since > 0 ? report.idle_since : now;
+            const double       seen  = static_cast<double>(print.last_seen - print.started);
+            const std::int64_t gap   = ended - print.last_seen;
             // It went on unseen since the last report, for longer if the app was closed. Expect it to have kept its pace.
             const double pace     = seen > 0 && print.fraction > 0 ? print.fraction / seen : 1 / static_cast<double>(MAX_REPORT_GAP);
             const double expected = std::min(1., print.fraction + pace * static_cast<double>(gap));
@@ -878,7 +901,7 @@ bool FilamentInventory::report_print(const std::string& printer, const PrintRepo
                 print.fraction = 1;
             else if (guessed)
                 print.fraction = expected;
-            finish_print(printer, finished, guessed, now);
+            finish_print(printer, finished, guessed, ended);
         }
         save();
         return true;
@@ -889,10 +912,14 @@ bool FilamentInventory::report_print(const std::string& printer, const PrintRepo
         finish_print(printer, true, true, now);
         it = m_prints.end();
     }
-    // Until a new print starts, the printer can still show the job before it.
-    if (it != m_prints.end() && it->second.last_seen == 0 && now - it->second.started < START_TIMEOUT && !it->second.file.empty() &&
-        !report.file.empty() && !same_file(it->second.file, report.file))
-        return changed;
+    // Until a new print starts, the printer can still show the job before it. A new one can also have another name there.
+    if (it != m_prints.end() && it->second.last_seen == 0 && now - it->second.started < START_TIMEOUT &&
+        !same_file(it->second.file, report.file)) {
+        const auto before = std::find_if(m_history.begin(), m_history.end(), [&](const UsageEntry& entry) { return entry.printer == printer; });
+        if (report.fraction < 0 || report.fraction >= FINISHED_FRACTION ||
+            (before != m_history.end() && same_file(before->file, report.file)))
+            return changed;
+    }
     if (it == m_prints.end() && resume_print(printer, report, now)) {
         it = m_prints.find(printer);
         if (it == m_prints.end())
@@ -909,6 +936,8 @@ bool FilamentInventory::report_print(const std::string& printer, const PrintRepo
     changed |= print.last_seen == 0;
     if (!report.key.empty())
         print.key = report.key;
+    if (!report.loaded_slot.empty())
+        print.loaded_slot = report.loaded_slot;
     print.last_seen = now;
     print.reported  = std::max(print.reported, std::min(1., report.fraction));
     print.length    = std::max(print.length, report.filament_mm);
@@ -973,6 +1002,8 @@ void FilamentInventory::finish_print(const std::string& printer, bool completed,
     if (it == m_prints.end())
         return;
     charge_plan(printer, it->second, true);
+    if (it->second.lines.empty() && !it->second.plan.empty())
+        charge_start(printer, it->second);
     EndedPrint last{it->second, now, 0};
     if (completed)
         last.print.fraction = 1;

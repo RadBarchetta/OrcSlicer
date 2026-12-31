@@ -112,6 +112,58 @@ TEST_CASE("A stopped print keeps only what it used", "[FilamentInventory]")
     CHECK(supply.last_entry()["result"] == "stopped");
 }
 
+TEST_CASE("A print that is stopped right after its start is in the history", "[FilamentInventory]")
+{
+    Supply    supply;
+    const int first  = supply.add_spool("0:0");
+    const int second = supply.add_spool("0:1");
+    supply.inventory.start_print(KOBRA, "part.gcode", {{"0:0", 60, 20}, {"0:1", 30, 10}}, 1000);
+    PrintReport report;
+    report.active      = true;
+    report.key         = "lan:part.gcode";
+    report.file        = "part.gcode";
+    report.loaded_slot = "0:1";
+
+    SECTION("with what the printer counted before the progress moved")
+    {
+        report.filament_mm = 1000;
+        supply.inventory.report_print(KOBRA, report, 1100);
+        supply.idle(1130);
+        REQUIRE(supply.inventory.state()["history"].size() == 1);
+        CHECK(supply.last_entry()["result"] == "stopped");
+        CHECK_THAT(supply.remaining(first), WithinAbs(1000, 1e-6));
+        CHECK_THAT(supply.remaining(second), WithinAbs(997, 1e-6));
+    }
+    SECTION("when it used nothing")
+    {
+        supply.inventory.report_print(KOBRA, report, 1100);
+        supply.idle(1130);
+        REQUIRE(supply.inventory.state()["history"].size() == 1);
+        CHECK(supply.last_entry()["result"] == "stopped");
+        CHECK_THAT(supply.remaining(first), WithinAbs(1000, 1e-6));
+    }
+    SECTION("when the printer was never seen printing it")
+    {
+        PrintReport idle;
+        idle.idle_since = 1020;
+        for (std::int64_t time = 1050; time <= 1610; time += 20)
+            supply.inventory.report_print(KOBRA, idle, time);
+        REQUIRE(supply.inventory.state()["history"].size() == 1);
+        CHECK(supply.last_entry()["result"] == "stopped");
+        CHECK_THAT(supply.remaining(first), WithinAbs(1000, 1e-6));
+    }
+    SECTION("when the printer calls it something else")
+    {
+        report.file     = "job 7";
+        report.key      = "cloud:7";
+        report.fraction = 0.1;
+        supply.inventory.report_print(KOBRA, report, 1100);
+        supply.idle(1130);
+        REQUIRE(supply.inventory.state()["history"].size() == 1);
+        CHECK_THAT(supply.remaining(first), WithinAbs(994, 1e-6));
+    }
+}
+
 TEST_CASE("The state of the previous job does not end a print that has yet to start", "[FilamentInventory]")
 {
     Supply    supply;
