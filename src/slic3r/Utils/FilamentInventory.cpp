@@ -9,10 +9,13 @@
 #include <iterator>
 #include <map>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
 
+#include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/predicate.hpp>
 #include <boost/filesystem/operations.hpp>
 #include <boost/filesystem/path.hpp>
 #include <boost/log/trivial.hpp>
@@ -38,6 +41,8 @@ constexpr double MIN_CHARGE = 0.05; // g
 constexpr std::int64_t START_TIMEOUT = 600; // s
 // A print that ended longer than this after its last report may have run on unseen.
 constexpr std::int64_t MAX_REPORT_GAP = 120; // s
+// For how long a job that is reported again can be the one that seemed to be over, rather than a repeat.
+constexpr std::int64_t MAX_RESUME_GAP = 3600; // s
 // Reports are seconds apart, so the last one before the end of a print shows a little less than 100%.
 constexpr double FINISHED_FRACTION = 0.97;
 
@@ -46,6 +51,19 @@ constexpr double FINISHED_FRACTION = 0.97;
 bool different_jobs(const std::string& a, const std::string& b)
 {
     return !a.empty() && !b.empty() && a != b && a.substr(0, a.find(':')) == b.substr(0, b.find(':'));
+}
+
+// Compares file names without their folder and extension, since a printer may report them differently.
+bool same_file(const std::string& a, const std::string& b)
+{
+    const auto plain = [](const std::string& path) {
+        std::string name = path.substr(path.find_last_of("/\\") + 1);
+        for (const char* extension : {".3mf", ".gcode"})
+            if (boost::algorithm::iends_with(name, extension))
+                name.resize(name.size() - std::string_view(extension).size());
+        return boost::algorithm::to_lower_copy(name);
+    };
+    return !a.empty() && !b.empty() && plain(a) == plain(b);
 }
 
 template<class T> T value_or(const json& object, const char* key, T fallback)
@@ -120,7 +138,8 @@ FilamentMaterial material_from(const json& j)
 json to_json(const FilamentSpool& s)
 {
     return {{"id", s.id}, {"material", s.material_id}, {"number", s.number}, {"initial", s.initial}, {"remaining", s.remaining},
-            {"location", s.location}, {"lot", s.lot}, {"purchased", s.purchased}, {"notes", s.notes}, {"archived", s.archived}};
+            {"location", s.location}, {"lot", s.lot}, {"purchased", s.purchased}, {"notes", s.notes}, {"archived", s.archived},
+            {"spool_weight", s.spool_weight}};
 }
 
 // Fields that `j` leaves out keep their value in `s`.
@@ -135,6 +154,7 @@ FilamentSpool spool_from(const json& j, FilamentSpool s = {})
     s.purchased   = value_or(j, "purchased", s.purchased);
     s.notes       = value_or(j, "notes", s.notes);
     s.archived    = value_or(j, "archived", s.archived);
+    s.spool_weight = value_or(j, "spool_weight", s.spool_weight);
     return s;
 }
 
@@ -162,7 +182,7 @@ json to_json(const TrackedPrint& p)
     for (const PlannedFilament& filament : p.plan)
         plan.push_back({{"slot", filament.slot}, {"grams", filament.grams}, {"meters", filament.meters}});
     return {{"file", p.file}, {"key", p.key}, {"started", p.started}, {"last_seen", p.last_seen}, {"fraction", p.fraction},
-            {"counted", p.counted}, {"plan", std::move(plan)}, {"lines", to_json(p.lines)}};
+            {"reported", p.reported}, {"length", p.length}, {"counted", p.counted}, {"plan", std::move(plan)}, {"lines", to_json(p.lines)}};
 }
 
 TrackedPrint print_from(const json& j)
@@ -173,7 +193,9 @@ TrackedPrint print_from(const json& j)
     p.started    = value_or(j, "started", p.started);
     p.last_seen  = value_or(j, "last_seen", p.last_seen);
     p.fraction   = value_or(j, "fraction", p.fraction);
-    p.counted = value_or(j, "counted", p.counted);
+    p.reported   = value_or(j, "reported", p.fraction);
+    p.length     = value_or(j, "length", p.length);
+    p.counted    = value_or(j, "counted", p.counted);
     for (const json& filament : array_or_empty(j, "plan"))
         p.plan.push_back({value_or<std::string>(filament, "slot", ""), value_or(filament, "grams", 0.), value_or(filament, "meters", 0.)});
     p.lines = lines_from(array_or_empty(j, "lines"));
@@ -251,6 +273,7 @@ void FilamentInventory::parse(const json& data)
     m_spools.clear();
     m_printers.clear();
     m_prints.clear();
+    m_ended.clear();
     m_history.clear();
     m_next_id = value_or(data, "next_id", 1);
 
@@ -282,6 +305,8 @@ void FilamentInventory::parse(const json& data)
     }
     for (const auto& [key, j] : object_or_empty(data, "prints").items())
         m_prints[key] = print_from(j);
+    for (const auto& [key, j] : object_or_empty(data, "ended").items())
+        m_ended[key] = {print_from(object_or_empty(j, "print")), value_or<std::int64_t>(j, "time", 0), value_or(j, "entry", 0)};
     for (const json& j : array_or_empty(data, "history")) {
         UsageEntry entry;
         entry.id        = value_or(j, "id", 0);
@@ -298,7 +323,8 @@ void FilamentInventory::parse(const json& data)
 
 json FilamentInventory::data() const
 {
-    json materials = json::array(), spools = json::array(), printers = json::object(), prints = json::object(), history = json::array();
+    json materials = json::array(), spools = json::array(), printers = json::object(), prints = json::object(), ended = json::object(),
+         history = json::array();
     for (const FilamentMaterial& material : m_materials)
         materials.push_back(to_json(material));
     for (const FilamentSpool& spool : m_spools)
@@ -308,11 +334,13 @@ json FilamentInventory::data() const
                          {"empty", json(printer.empty)}};
     for (const auto& [key, print] : m_prints)
         prints[key] = to_json(print);
+    for (const auto& [key, last] : m_ended)
+        ended[key] = {{"print", to_json(last.print)}, {"time", last.time}, {"entry", last.entry}};
     for (const UsageEntry& entry : m_history)
         history.push_back({{"id", entry.id}, {"time", entry.time}, {"printer", entry.printer}, {"file", entry.file},
                            {"result", entry.result}, {"estimated", entry.estimated}, {"lines", to_json(entry.lines)}});
     return {{"version", FILE_VERSION}, {"next_id", m_next_id}, {"materials", std::move(materials)}, {"spools", std::move(spools)},
-            {"printers", std::move(printers)}, {"prints", std::move(prints)}, {"history", std::move(history)}};
+            {"printers", std::move(printers)}, {"prints", std::move(prints)}, {"ended", std::move(ended)}, {"history", std::move(history)}};
 }
 
 json FilamentInventory::state() const
@@ -364,6 +392,12 @@ int FilamentInventory::free_number(int material_id) const
                        [&](const auto& spool) { return spool.material_id == material_id && spool.number == number; }))
         ++number;
     return number;
+}
+
+double FilamentInventory::empty_spool_weight(const FilamentSpool& spool) const
+{
+    const FilamentMaterial* known = material(spool.material_id);
+    return spool.spool_weight >= 0 || !known ? std::max(0., spool.spool_weight) : known->spool_weight;
 }
 
 std::string FilamentInventory::spool_name(int id) const
@@ -484,11 +518,14 @@ std::string FilamentInventory::apply(const json& command, std::int64_t now)
         problem = record_usage(command, now);
     } else if (name == "edit_usage") {
         problem = edit_usage(command);
+    } else if (name == "delete_usage") {
+        problem = delete_usage(command);
     } else if (name == "forget_printer") {
         const std::string printer = value_or<std::string>(command, "printer", "");
         if (has_active_print(printer))
             return "This printer has a print that is being counted.";
         m_printers.erase(printer);
+        m_ended.erase(printer);
     } else {
         return "Unknown command.";
     }
@@ -546,6 +583,8 @@ std::string FilamentInventory::save_spools(const json& fields)
     // A negative value is left alone unless the user changes it.
     if (!in_range(spool.remaining, existing ? std::min(0., existing->remaining) : 0, MAX_WEIGHT))
         return "Enter how many grams of filament are left.";
+    if (spool.spool_weight > MAX_WEIGHT)
+        return "Enter the weight of the empty spool.";
     if (existing) {
         if (spool.material_id != existing->material_id)
             spool.number = free_number(spool.material_id);
@@ -572,16 +611,19 @@ std::string FilamentInventory::set_remaining(const json& command)
         return "This spool no longer exists.";
     double remaining = value_or(command, "remaining", -1.);
     if (command.contains("gross")) {
-        const FilamentMaterial* material = find_material(spool->material_id);
-        if (!material || material->spool_weight <= 0)
-            return "Enter the empty spool weight of this material first.";
-        remaining = value_or(command, "gross", -1.) - material->spool_weight;
+        const double empty = value_or(command, "spool_weight", empty_spool_weight(*spool));
+        if (!in_range(empty, 0, MAX_WEIGHT))
+            return "Enter the weight of the empty spool.";
+        remaining = value_or(command, "gross", -1.) - empty;
         if (remaining < 0)
             return "That is less than the empty spool weighs.";
     }
     if (!in_range(remaining, 0, MAX_WEIGHT))
         return "Enter how many grams of filament are left.";
     spool->remaining = remaining;
+    // One that weighs what the material says keeps following the material.
+    if (command.contains("spool_weight") && value_or(command, "spool_weight", -1.) != empty_spool_weight(*spool))
+        spool->spool_weight = value_or(command, "spool_weight", -1.);
     return {};
 }
 
@@ -664,12 +706,36 @@ std::string FilamentInventory::edit_usage(const json& command)
         previous->remaining += line.grams;
     if (charged)
         charged->remaining -= grams;
+    keep_entry(id);
     if (spool_id != line.spool_id)
         line.spool_name = spool_name(spool_id);
     line.spool_id = spool_id;
     line.meters   = line.grams > 0 ? line.meters * grams / line.grams : 0;
     line.grams    = grams;
     return {};
+}
+
+std::string FilamentInventory::delete_usage(const json& command)
+{
+    const int  id    = value_or(command, "entry", 0);
+    const int  index = value_or(command, "line", -1);
+    const auto entry = std::find_if(m_history.begin(), m_history.end(), [id](const auto& candidate) { return candidate.id == id; });
+    if (entry == m_history.end() || index < 0 || index >= static_cast<int>(entry->lines.size()))
+        return "This history entry no longer exists.";
+    if (FilamentSpool* spool = find_spool(entry->lines[index].spool_id); spool && value_or(command, "refund", false))
+        spool->remaining += entry->lines[index].grams;
+    keep_entry(id);
+    entry->lines.erase(entry->lines.begin() + index);
+    if (entry->lines.empty())
+        m_history.erase(entry);
+    return {};
+}
+
+void FilamentInventory::keep_entry(int id)
+{
+    for (auto& [printer, last] : m_ended)
+        if (last.entry == id)
+            last.entry = -1;
 }
 
 bool FilamentInventory::set_printer_slots(const std::string& key, const std::string& name, std::vector<PrinterSlot> slots)
@@ -733,9 +799,20 @@ bool FilamentInventory::charge_plan(const std::string& printer, TrackedPrint& pr
 void FilamentInventory::start_print(const std::string& printer, const std::string& file, std::vector<PlannedFilament> plan, std::int64_t now)
 {
     reload_if_changed();
-    if (has_active_print(printer))
-        // The printer took a new job, so the previous one is over.
-        finish_print(printer, m_prints[printer].fraction >= FINISHED_FRACTION, true, now);
+    if (const auto running = m_prints.find(printer); running != m_prints.end()) {
+        const TrackedPrint& other = running->second;
+        if (other.plan.empty() && same_file(other.file, file) && now - other.started <= START_TIMEOUT) {
+            // The printer reported this very print before the slicer did. Count it by its plan instead.
+            for (const UsageLine& line : other.lines)
+                if (FilamentSpool* spool = find_spool(line.spool_id))
+                    spool->remaining += line.grams;
+            m_prints.erase(running);
+        } else {
+            // The printer took a new job, so the previous one is over.
+            finish_print(printer, other.fraction >= FINISHED_FRACTION, true, now);
+        }
+    }
+    m_ended.erase(printer);
 
     TrackedPrint print;
     print.file    = file;
@@ -799,6 +876,16 @@ bool FilamentInventory::report_print(const std::string& printer, const PrintRepo
         finish_print(printer, true, true, now);
         it = m_prints.end();
     }
+    // Until a new print starts, the printer can still show the job before it.
+    if (it != m_prints.end() && it->second.last_seen == 0 && now - it->second.started < START_TIMEOUT && !it->second.file.empty() &&
+        !report.file.empty() && !same_file(it->second.file, report.file))
+        return changed;
+    if (it == m_prints.end() && resume_print(printer, report, now)) {
+        it = m_prints.find(printer);
+        if (it == m_prints.end())
+            return changed;
+        changed = true;
+    }
     if (it == m_prints.end()) {
         it                 = m_prints.emplace(printer, TrackedPrint()).first;
         it->second.file    = report.file;
@@ -810,6 +897,8 @@ bool FilamentInventory::report_print(const std::string& printer, const PrintRepo
     if (!report.key.empty())
         print.key = report.key;
     print.last_seen = now;
+    print.reported  = std::max(print.reported, std::min(1., report.fraction));
+    print.length    = std::max(print.length, report.filament_mm);
     if (report.fraction > print.fraction)
         print.fraction = std::min(1., report.fraction);
 
@@ -833,12 +922,43 @@ bool FilamentInventory::report_print(const std::string& printer, const PrintRepo
     return changed;
 }
 
+bool FilamentInventory::resume_print(const std::string& printer, const PrintReport& report, std::int64_t now)
+{
+    const auto last = m_ended.find(printer);
+    if (last == m_ended.end())
+        return false;
+    const TrackedPrint& print       = last->second.print;
+    const bool          same_source = !print.key.empty() && !report.key.empty() &&
+                             print.key.substr(0, print.key.find(':')) == report.key.substr(0, report.key.find(':'));
+    if (same_source ? print.key != report.key : !same_file(print.file, report.file))
+        return false;
+    // The same file can be printed again, which shows in readings that start over.
+    if (report.fraction >= 0 ? report.fraction < print.reported - 0.02 : report.filament_mm >= 0 && report.filament_mm < print.length / 2)
+        return false;
+    if (report.fraction < 0 && report.filament_mm < 0 && report.filament_g < 0)
+        return true; // Can't tell yet
+    if (report.fraction < FINISHED_FRACTION && now - last->second.time > MAX_RESUME_GAP)
+        return false;
+    // All of a finished print is charged, and an entry that the user changed stays as it is.
+    if (print.fraction >= FINISHED_FRACTION || last->second.entry < 0)
+        return true;
+    const int entry   = last->second.entry;
+    m_prints[printer] = std::move(last->second.print);
+    m_ended.erase(last);
+    m_history.erase(std::remove_if(m_history.begin(), m_history.end(), [entry](const auto& candidate) { return candidate.id == entry; }),
+                    m_history.end());
+    return true;
+}
+
 void FilamentInventory::finish_print(const std::string& printer, bool completed, bool estimated, std::int64_t now)
 {
     const auto it = m_prints.find(printer);
     if (it == m_prints.end())
         return;
     charge_plan(printer, it->second, true);
+    EndedPrint last{it->second, now, 0};
+    if (completed)
+        last.print.fraction = 1;
     if (!it->second.lines.empty()) {
         UsageEntry entry;
         entry.time      = now;
@@ -848,7 +968,9 @@ void FilamentInventory::finish_print(const std::string& printer, bool completed,
         entry.estimated = estimated;
         entry.lines     = std::move(it->second.lines);
         add_history(std::move(entry));
+        last.entry = m_history.front().id;
     }
+    m_ended[printer] = std::move(last);
     m_prints.erase(it);
 }
 

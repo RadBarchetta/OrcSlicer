@@ -67,7 +67,14 @@ in LAN mode reports neither, and the user enters the usage by hand.
 
 Orc Slicer only counts while it is running. When a print ends unseen, the rest is estimated from its pace and marked
 as an estimate. Usage of a slot without a spool stays in the history, where the user can choose the spool later. Every
-history line can be corrected, and a spool can be set to a weighed amount.
+history line can be corrected or deleted, and a spool can be set to a weighed amount. The empty spool weighs what the
+material says, unless the spool has a weight of its own, because a refill can be put on any spool.
+
+Printers are not reliable about when a job is over. One can seem idle during a print, or keep reporting a job after its
+end. The inventory therefore remembers the last print of each printer. When the same job is reported again, it goes on
+with that print, or ignores it if it was finished or the user changed its history entry. Readings that start over mean
+that the file is printed again. A print that the printer reports before the slicer has announced it is counted by the
+plan of the slicer, and a job that is still reported from before a new print is ignored until that one starts.
 
 Amounts are kept in grams, and shown with their length. A print sent from Orc Slicer keeps the length that the slicer
 calculated, and a print started elsewhere the one that the printer counted. Everything else is converted with the density

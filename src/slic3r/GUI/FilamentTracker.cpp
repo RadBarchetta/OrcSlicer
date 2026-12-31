@@ -636,6 +636,13 @@ void FilamentTracker::on_page_message(const json& message)
         send_presets();
         return;
     }
+    if (command == "ace_name") {
+        FilamentMaterial material;
+        material.type   = text(message, "type");
+        material.preset = text(message, "preset");
+        send({{"type", "ace_name"}, {"for", material.type}, {"name", kobra_material_type(material)}});
+        return;
+    }
     if (command == "search_catalog") {
         search_catalog(text(message, "query"));
         return;

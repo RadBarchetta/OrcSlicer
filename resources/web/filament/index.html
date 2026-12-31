@@ -144,6 +144,8 @@ const title = entry => entry ? [entry.manufacturer, entry.name].filter(Boolean).
 const numbered = spool => state.spools.filter(other => other.material === spool.material && (!other.archived || other.id === spool.id)).length > 1;
 const spoolTitle = spool => title(material(spool)) + (numbered(spool) ? ` #${spool.number}` : '');
 const share = spool => Math.max(0, Math.min(1, spool.remaining / spool.initial));
+// What the spool itself weighs. A refill can be on another one than its material comes with.
+const emptyWeight = spool => spool?.spool_weight >= 0 ? spool.spool_weight : material(spool)?.spool_weight || 0;
 const isLow = spool => spool.remaining < 100 || share(spool) < 0.1;
 const swatch = color => h('span', {class: color ? 'swatch' : 'swatch none', style: color ? 'background:' + color : null, 'aria-hidden': 'true'});
 const meter = spool => h('div', {class: isLow(spool) ? 'meter low' : 'meter'}, h('i', {style: `width:${share(spool) * 100}%`}));
@@ -228,6 +230,19 @@ function materialDialog(entry, onsaved) {
   };
   const numeric = ['density', 'diameter', 'net_weight', 'spool_weight', 'price', 'nozzle_temp', 'bed_temp'];
   inputs.ace_type.value = m.ace_type ?? '';
+  // The app knows which name of the Anycubic printer fits a type. The preset can say more, such as "PLA Silk".
+  const usualAceHint = m.kobra_type && !m.ace_type ? `Automatic uses ${m.kobra_type}.` : 'Set from the material type. You can choose another one.';
+  const aceHint = h('span', {}, usualAceHint);
+  let aceChosen = Boolean(m.id || m.ace_type);
+  const askAceName = () => send({command: 'ace_name', type: inputs.type.value.trim(), preset: inputs.preset.value.trim()});
+  showAceName = message => {
+    if (message.for !== inputs.type.value.trim()) return;
+    if (!aceChosen) inputs.ace_type.value = message.name;
+    aceHint.textContent = aceChosen || message.name || !message.for ? usualAceHint : `The Anycubic printer has no name for ${message.for}. Choose the closest one.`;
+  };
+  inputs.ace_type.addEventListener('change', () => { aceChosen = true; aceHint.textContent = usualAceHint; });
+  inputs.type.addEventListener('input', () => { aceChosen = false; askAceName(); });
+  inputs.preset.addEventListener('input', () => { if (!aceChosen) askAceName(); });
   let densityEdited = Boolean(m.id);
   inputs.density.addEventListener('input', () => { densityEdited = true; });
   inputs.type.addEventListener('change', () => {
@@ -273,6 +288,8 @@ function materialDialog(entry, onsaved) {
         if (found[key] !== undefined) inputs[key].value = found[key];
         else if (['spool_weight', 'nozzle_temp', 'bed_temp'].includes(key)) inputs[key].value = '';
       densityEdited = true;
+      aceChosen = false;
+      askAceName();
       checkProfile();
       results.replaceChildren(h('div', {class: 'small muted'}, 'Filled in below. Check it against the label of your spool.'));
     }}, swatch(found.color), h('span', {class: 'grow'}, title(found)),
@@ -287,12 +304,12 @@ function materialDialog(entry, onsaved) {
     h('div', {class: 'form'},
       field('Manufacturer', inputs.manufacturer), field('Name', inputs.name),
       field('Material type', inputs.type, {hint: flags.type}), field('Color', inputs.color),
-      field('Filament on a new spool (g)', inputs.net_weight), field('Empty spool weight (g)', inputs.spool_weight, {hint: 'Lets you update a spool by weighing it.'}),
+      field('Filament on a new spool (g)', inputs.net_weight), field('Empty spool weight (g)', inputs.spool_weight, {hint: 'Used for its spools unless you enter another weight for a spool.'}),
       field('Density (g/cm³)', inputs.density, {hint: flags.density}), field('Diameter (mm)', inputs.diameter, {hint: flags.diameter}),
       field('Nozzle temperature (°C)', inputs.nozzle_temp, {hint: flags.nozzle_temp}), field('Bed temperature (°C)', inputs.bed_temp, {hint: flags.bed_temp}),
       field('Price of a new spool', inputs.price),
       field('Filament preset', inputs.preset, {hint: [presetNote, 'Used when you sync filaments from the ACE, for the slots of a Bambu printer, and to convert between grams and meters.']}),
-      field('Material name on the ACE', inputs.ace_type, {hint: m.kobra_type && !m.ace_type ? `Automatic uses ${m.kobra_type}.` : 'Automatic picks the closest name that the Anycubic printer knows.'}),
+      field('Material name on the ACE', inputs.ace_type, {hint: aceHint}),
       field('Notes', inputs.notes, {wide: true}))),
   {action: 'Save material', onsubmit: async () => {
     const fields = {command: 'save_material', id: m.id ?? 0};
@@ -304,10 +321,11 @@ function materialDialog(entry, onsaved) {
     return problem;
   }});
   checkProfile();
+  if (!aceChosen) askAceName();
   send({command: 'presets'}); // They may have changed since the page was opened
   if (!m.id) search.focus();
 }
-let showCatalog = null, checkProfile = null;
+let showCatalog = null, checkProfile = null, showAceName = null;
 let profiles = {}; // Filament preset name -> what it says about the filament
 
 function spoolDialog(spool) {
@@ -317,26 +335,47 @@ function spoolDialog(spool) {
   const choices = [...state.materials].sort((a, b) => title(a).localeCompare(title(b)));
   const select = h('select', {}, choices.map(entry => h('option', {value: entry.id}, `${title(entry)} (${entry.type})`)));
   select.value = s.material;
-  const full = () => state.materials.find(entry => entry.id === Number(select.value)).net_weight;
+  const chosen = () => state.materials.find(entry => entry.id === Number(select.value));
+  const full = () => chosen().net_weight;
   const initial = number(s.initial ?? full()), left = number(rounded(Math.max(0, s.remaining ?? full())));
   const shownLeft = left.value;
   const count = number(1, {min: 1, max: 100, step: 1});
   const location = text(s.location, {list: 'places'}), lot = text(s.lot);
   const purchased = h('input', {type: 'date', value: s.purchased}), notes = h('textarea', {value: s.notes});
   const archived = h('input', {type: 'checkbox', checked: s.archived});
-  if (isNew) select.addEventListener('change', () => { initial.value = left.value = full(); });
+  // The scale shows the filament and the spool together. Once the user enters that, the rest follows from it.
+  const empty = number((s.spool_weight >= 0 ? s.spool_weight : chosen().spool_weight) || (s.spool_weight === 0 ? 0 : ''));
+  const total = number('');
+  let weighed = false, emptyEdited = s.spool_weight >= 0;
+  const known = () => empty.value.trim() !== '';
+  const showTotal = () => { total.value = known() && left.value.trim() !== '' ? rounded(read(left) + read(empty)) : ''; };
+  const showLeft = () => { if (known() && total.value.trim() !== '') left.value = rounded(read(total) - read(empty)); };
+  total.addEventListener('input', () => { weighed = total.value.trim() !== ''; showLeft(); });
+  empty.addEventListener('input', () => { emptyEdited = true; weighed ? showLeft() : showTotal(); });
+  left.addEventListener('input', () => { weighed = false; showTotal(); });
+  select.addEventListener('change', () => {
+    if (!emptyEdited) empty.value = chosen().spool_weight || '';
+    if (isNew) initial.value = full();
+    if (isNew && !weighed) left.value = full();
+    weighed ? showLeft() : showTotal();
+  });
+  showTotal();
   const dialog = openDialog(isNew ? 'Add spool' : `Edit ${spoolTitle(spool)}`, h('div', {class: 'form'},
     h('div', {class: 'wide'}, field('Material', select),
       isNew && h('button', {type: 'button', class: 'link small', onclick: () => {
         dialog.close();
         materialDialog({}, () => afterState(() => spoolDialog()));
       }}, 'Add a new material')),
-    field('Filament when new (g)', initial), field('Filament left (g)', left),
+    field('Total weight on the scale (g)', total, {hint: 'The filament together with its spool.'}),
+    field('Empty spool weight (g)', empty, {hint: 'Of the spool that this filament is on now. A refill can be on another one.'}),
+    field('Filament left (g)', left, {hint: 'The total weight minus the empty spool.'}), field('Filament when new (g)', initial),
     isNew && field('Number of spools', count), field('Storage location', location),
     field('Lot number', lot), field('Purchased', purchased), field('Notes', notes, {wide: true}),
     !isNew && h('label', {class: 'check wide'}, archived, 'Archived: keep the history, hide the spool')),
-  {action: isNew ? 'Add spool' : 'Save spool', onsubmit: () => run({
+  {action: isNew ? 'Add spool' : 'Save spool', onsubmit: () => weighed && !known() ? 'Enter the empty spool weight too, or enter the filament left instead.' :
+    weighed && read(total) < read(empty) ? 'The total is less than the empty spool weighs.' : run({
     command: 'save_spool', id: s.id ?? 0, material: Number(select.value), initial: read(initial),
+    spool_weight: !known() || read(empty) === chosen().spool_weight ? -1 : read(empty),
     // Sent only when changed, so that a print counted meanwhile isn't undone.
     ...(isNew || left.value !== shownLeft ? {remaining: read(left)} : {}),
     ...(isNew ? {count: Math.round(read(count))} : {archived: archived.checked}),
@@ -347,24 +386,26 @@ function spoolDialog(spool) {
 function adjustDialog(spool) {
   const entry = material(spool);
   const mode = h('select', {}, h('option', {value: 'used'}, 'I used some'), h('option', {value: 'left'}, 'I know how much is left'),
-                 h('option', {value: 'gross', disabled: !entry?.spool_weight}, 'I weighed it with the spool'));
+                 h('option', {value: 'gross'}, 'I weighed it with the spool'));
   const quantity = number('');
   const note = text('');
+  const empty = number(emptyWeight(spool) || (spool.spool_weight === 0 ? 0 : ''));
+  const emptyField = field('Empty spool weight (g)', empty, {wide: true, hint: 'Of the spool that this filament is on now.'});
   const label = h('div'), noteField = field('What for (optional)', note, {wide: true});
   const update = () => {
-    label.replaceChildren(field({used: 'Used (g)', left: 'Left (g)', gross: 'Weight on the scale (g)'}[mode.value], quantity,
-      {hint: mode.value === 'gross' ? `The empty spool weighs ${grams(entry.spool_weight)}.` : null}));
+    label.replaceChildren(field({used: 'Used (g)', left: 'Left (g)', gross: 'Weight on the scale (g)'}[mode.value], quantity));
+    emptyField.hidden = mode.value !== 'gross';
     noteField.hidden = mode.value !== 'used';
   };
   mode.addEventListener('change', update);
   update();
   openDialog('Update amount', h('div', {}, h('p', {class: 'muted', style: 'margin-top:0'}, `${spoolTitle(spool)}, ${amount(spool.remaining, entry)} left now`),
-    h('div', {class: 'form'}, field('What do you know?', mode, {wide: true,
-      hint: entry?.spool_weight ? null : 'To weigh a spool, first enter the empty spool weight of its material.'}), h('div', {class: 'wide'}, label), noteField)),
+    h('div', {class: 'form'}, field('What do you know?', mode, {wide: true}), h('div', {class: 'wide'}, label), emptyField, noteField)),
   {action: 'Update amount', narrow: true, onsubmit: async () => {
     if (quantity.value.trim() === '') return 'Enter an amount in grams.';
+    if (mode.value === 'gross' && empty.value.trim() === '') return 'Enter the weight of the empty spool.';
     return run(mode.value === 'used' ? {command: 'record_usage', spool: spool.id, grams: read(quantity), note: note.value} :
-      {command: 'set_remaining', spool: spool.id, [mode.value === 'gross' ? 'gross' : 'remaining']: read(quantity)});
+      {command: 'set_remaining', spool: spool.id, ...(mode.value === 'gross' ? {gross: read(quantity), spool_weight: read(empty)} : {remaining: read(quantity)})});
   }});
   quantity.focus();
 }
@@ -422,6 +463,16 @@ function usageDialog(entry, index) {
     field('Used (g)', amount, {wide: true, hint: 'The difference goes back to the spool. Enter 0 to undo it.'})),
   {action: 'Save correction', narrow: true, onsubmit: () => amount.value.trim() === '' ? 'Enter an amount in grams.' :
     run({command: 'edit_usage', entry: entry.id, line: index, spool: Number(select.value), grams: read(amount)})});
+}
+
+function deleteUsageDialog(entry, index) {
+  const line = entry.lines[index], spool = spoolById(line.spool);
+  const refund = h('input', {type: 'checkbox', checked: true});
+  openDialog('Delete history entry?', h('div', {},
+    h('p', {style: 'margin-top:0'}, `Are you sure you want to delete ${entry.file ? `"${entry.file}"` : 'this entry'}, ${grams(line.grams)}? This can't be undone.`),
+    spool && line.grams > 0 && h('label', {class: 'check'}, refund, `Put the ${grams(line.grams)} back on ${spoolTitle(spool)}. Clear this if the filament was really used.`)),
+  {action: 'Delete', danger: true, narrow: true, onsubmit: () =>
+    run({command: 'delete_usage', entry: entry.id, line: index, refund: Boolean(spool) && refund.checked})});
 }
 
 // ---- views ----
@@ -613,7 +664,8 @@ function historyView() {
             entry.estimated && h('span', {class: 'warn', title: 'Orc Slicer did not see the end of this print, so the amount is an estimate.'}, ' · Estimated'))]),
           h('td', {}, line.spool ? h('div', {class: 'cell'}, swatch(material(spool)?.color), spool ? spoolTitle(spool) : line.spool_name) : h('span', {class: 'warn'}, `No spool (${printer && line.slot ? slotLabel(printer, line.slot) : 'unknown slot'})`)),
           h('td', {class: 'num'}, amount(line.grams, material(spool), line.meters || undefined)),
-          h('td', {class: 'actions'}, h('button', {class: 'link', onclick: () => usageDialog(entry, index)}, line.spool ? 'Correct' : 'Choose spool')));
+          h('td', {class: 'actions'}, h('button', {class: 'link', onclick: () => usageDialog(entry, index)}, line.spool ? 'Correct' : 'Choose spool'),
+            h('button', {class: 'link danger', 'aria-label': `Delete ${entry.file || 'entry'}`, onclick: () => deleteUsageDialog(entry, index)}, 'Delete')));
       }))))));
 }
 
@@ -653,6 +705,7 @@ window.orca?.onMessage(message => {
     checkProfile?.();
   }
   else if (message.type === 'notice') toast(message.text);
+  else if (message.type === 'ace_name') showAceName?.(message);
   else if (message.type === 'catalog') showCatalog?.(message);
 });
 // The native side may still be registering its handler.

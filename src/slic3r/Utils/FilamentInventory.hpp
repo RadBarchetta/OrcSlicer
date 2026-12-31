@@ -54,6 +54,7 @@ struct FilamentSpool
     double      initial     = 1000; // g
     // g. Goes below zero when more was charged than the spool was thought to hold, so that a refund is exact.
     double      remaining = 1000;
+    double      spool_weight = -1; // g of the empty spool that this filament is on, negative for the one of the material
     std::string location;
     std::string lot;
     std::string purchased; // YYYY-MM-DD
@@ -117,9 +118,19 @@ struct TrackedPrint
     std::int64_t                 started   = 0;
     std::int64_t                 last_seen = 0; // 0 until the printer reports the job
     double                       fraction  = 0; // Highest progress reported, 0 to 1
+    double                       reported = 0; // Like `fraction`, without the guesses about what went on unseen
+    double                       length   = 0; // mm, the longest that the printer reported
     double                       counted = 0; // What the counter in PrintReport showed when last charged, without a plan
     std::vector<PlannedFilament> plan;  // Empty for a print that was not sent from here
     std::vector<UsageLine>       lines; // What has been charged so far
+};
+
+// The print that a printer had last. Printers can report a job again after it seemed to be over.
+struct EndedPrint
+{
+    TrackedPrint print;
+    std::int64_t time  = 0;
+    int          entry = 0; // In the history. 0 when it used nothing, -1 once the user changed the entry.
 };
 
 // One status report of a printer.
@@ -191,17 +202,23 @@ private:
     std::string assign(const nlohmann::json& command);
     std::string record_usage(const nlohmann::json& command, std::int64_t now);
     std::string edit_usage(const nlohmann::json& command);
+    std::string delete_usage(const nlohmann::json& command);
+    // Later reports about the job must not touch a history entry that the user changed.
+    void keep_entry(int id);
     void        unassign(int spool_id);
 
     FilamentMaterial* find_material(int id);
     FilamentSpool*    find_spool(int id);
     std::string       spool_name(int id) const;
+    double            empty_spool_weight(const FilamentSpool& spool) const; // 0 when unknown
     int               free_number(int material_id) const;
     int               spool_in_slot(const std::string& printer, const std::string& slot) const;
 
     void charge(const std::string& printer, TrackedPrint& print, const std::string& slot, double grams, double meters);
     // Charges what the plan says is used by now. Skips amounts too small to be worth a save, unless `all`.
     bool charge_plan(const std::string& printer, TrackedPrint& print, bool all = false);
+    // Deals with a job that a printer reports while no print is tracked. Returns false when it is a new one.
+    bool resume_print(const std::string& printer, const PrintReport& report, std::int64_t now);
     void finish_print(const std::string& printer, bool completed, bool estimated, std::int64_t now);
     void add_history(UsageEntry entry);
 
@@ -214,6 +231,7 @@ private:
     std::vector<FilamentSpool>              m_spools;
     std::map<std::string, InventoryPrinter> m_printers;
     std::map<std::string, TrackedPrint>     m_prints; // By printer
+    std::map<std::string, EndedPrint>       m_ended;  // By printer
     std::vector<UsageEntry>                 m_history; // Newest first
 };
 

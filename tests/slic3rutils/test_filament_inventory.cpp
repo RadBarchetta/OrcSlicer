@@ -186,6 +186,129 @@ TEST_CASE("Another job ends the one before it", "[FilamentInventory]")
     }
 }
 
+TEST_CASE("A job that is reported again after its end is not charged twice", "[FilamentInventory]")
+{
+    Supply      supply;
+    const int   spool = supply.add_spool("0:0");
+    PrintReport report;
+    report.active      = true;
+    report.key         = "lan:part.gcode";
+    report.file        = "part.gcode";
+    report.loaded_slot = "0:0";
+    const auto history = [&] { return supply.inventory.state()["history"].size(); };
+    supply.inventory.start_print(KOBRA, "part.gcode", {{"0:0", 100}}, 1000);
+
+    SECTION("when it was finished")
+    {
+        supply.progress(1, 1100);
+        supply.idle(1130);
+        report.fraction    = GENERATE(-1., 1.);
+        report.filament_mm = GENERATE(-1., 33000.);
+        if (GENERATE(false, true))
+            report.key = "cloud:42";
+        supply.inventory.report_print(KOBRA, report, 1200);
+        supply.idle(1300);
+        CHECK(history() == 1);
+        CHECK_THAT(supply.remaining(spool), WithinAbs(900, 1e-6));
+    }
+    SECTION("when the printer only seemed idle")
+    {
+        supply.progress(0.4, 1100);
+        supply.idle(1130);
+        CHECK(supply.last_entry()["result"] == "stopped");
+        FilamentInventory reopened(supply.file.string()); // The app may be restarted in between
+        report.fraction = 0.5;
+        reopened.report_print(KOBRA, report, 1200);
+        report.fraction = 1;
+        reopened.report_print(KOBRA, report, 1300);
+        reopened.report_print(KOBRA, PrintReport(), 1310);
+        REQUIRE(reopened.state()["history"].size() == 1);
+        CHECK(reopened.state()["history"][0]["result"] == "finished");
+        CHECK_THAT(Supply::remaining(reopened, spool), WithinAbs(900, 1e-6));
+    }
+    SECTION("nor changed when the user corrected or deleted the entry")
+    {
+        supply.progress(0.4, 1100);
+        supply.idle(1130);
+        const json    entry   = supply.last_entry()["id"];
+        const bool    deleted = GENERATE(false, true);
+        const json    command = deleted ? json{{"command", "delete_usage"}, {"entry", entry}, {"line", 0}, {"refund", true}} :
+                                          json{{"command", "edit_usage"}, {"entry", entry}, {"line", 0}, {"grams", 0}};
+        supply.run(command);
+        supply.progress(0.5, 1200);
+        supply.idle(1210);
+        CHECK(history() == (deleted ? 0 : 1));
+        CHECK_THAT(supply.remaining(spool), WithinAbs(1000, 1e-6));
+    }
+    SECTION("but printing the same file again is")
+    {
+        supply.progress(1, 1100);
+        supply.idle(1130);
+        report.fraction = 0.01;
+        report.filament_mm = 100;
+        supply.inventory.report_print(KOBRA, report, 1200);
+        report.fraction = 1;
+        report.filament_mm = 10000;
+        supply.inventory.report_print(KOBRA, report, 1900);
+        supply.idle(1910);
+        CHECK(history() == 2);
+        CHECK_THAT(supply.remaining(spool), WithinAbs(900 - 30.066, 0.01));
+    }
+}
+
+TEST_CASE("A print that the printer reports before the slicer counts once", "[FilamentInventory]")
+{
+    Supply      supply;
+    const int   spool = supply.add_spool("0:0");
+    PrintReport report;
+    report.active      = true;
+    report.key         = "lan:part.gcode";
+    report.file        = "part.gcode";
+    report.filament_mm = 1000;
+    report.loaded_slot = "0:0";
+    supply.inventory.report_print(KOBRA, report, 1000);
+    supply.inventory.start_print(KOBRA, "part.gcode", {{"0:0", 100}}, 1010);
+    CHECK_THAT(supply.remaining(spool), WithinAbs(1000, 1e-6));
+    CHECK(supply.inventory.state()["history"].empty());
+    supply.progress(1, 1100);
+    supply.idle(1130);
+    CHECK_THAT(supply.remaining(spool), WithinAbs(900, 1e-6));
+}
+
+TEST_CASE("A print that was just sent is not mistaken for the job before it", "[FilamentInventory]")
+{
+    Supply    supply;
+    const int spool = supply.add_spool("0:0");
+    supply.inventory.start_print(KOBRA, "next.gcode", {{"0:0", 100}}, 1000);
+    supply.progress(1, 1010); // Still part.gcode
+    CHECK_THAT(supply.remaining(spool), WithinAbs(1000, 1e-6));
+    PrintReport report;
+    report.active   = true;
+    report.key      = "lan:next.gcode";
+    report.file     = "next.gcode";
+    report.fraction = 0.1;
+    supply.inventory.report_print(KOBRA, report, 1100);
+    CHECK_THAT(supply.remaining(spool), WithinAbs(990, 1e-6));
+    CHECK(supply.inventory.state()["history"].empty());
+}
+
+TEST_CASE("A history entry can be deleted", "[FilamentInventory]")
+{
+    Supply    supply;
+    const int first = supply.add_spool("0:0"), second = supply.add_spool("0:1");
+    supply.inventory.start_print(KOBRA, "part.gcode", {{"0:0", 100}, {"0:1", 40}}, 1000);
+    supply.progress(1, 1100);
+    supply.idle(1110);
+    const json entry = supply.last_entry()["id"];
+    supply.run({{"command", "delete_usage"}, {"entry", entry}, {"line", 0}, {"refund", true}});
+    CHECK_THAT(supply.remaining(first), WithinAbs(1000, 1e-6));
+    REQUIRE(supply.last_entry()["lines"].size() == 1);
+    supply.run({{"command", "delete_usage"}, {"entry", entry}, {"line", 0}, {"refund", false}});
+    CHECK_THAT(supply.remaining(second), WithinAbs(960, 1e-6));
+    CHECK(supply.inventory.state()["history"].empty());
+    CHECK(supply.inventory.apply({{"command", "delete_usage"}, {"entry", entry}, {"line", 0}}, 0) != "");
+}
+
 TEST_CASE("Swapping the spool during a print charges each spool for its part", "[FilamentInventory]")
 {
     Supply    supply;
@@ -382,6 +505,21 @@ TEST_CASE("Weighing a spool subtracts the empty spool", "[FilamentInventory]")
     supply.run({{"command", "set_remaining"}, {"spool", spool}, {"gross", 540}});
     CHECK_THAT(supply.remaining(spool), WithinAbs(400, 1e-6));
     CHECK(supply.inventory.apply({{"command", "set_remaining"}, {"spool", spool}, {"gross", 100}}, 0) != "");
+    CHECK_THAT(supply.remaining(spool), WithinAbs(400, 1e-6));
+}
+
+TEST_CASE("A refill can be on another spool than its material comes with", "[FilamentInventory]")
+{
+    Supply    supply;
+    const int spool = supply.add_spool();
+    supply.run({{"command", "set_remaining"}, {"spool", spool}, {"gross", 700}, {"spool_weight", 200}});
+    CHECK_THAT(supply.remaining(spool), WithinAbs(500, 1e-6));
+    supply.run({{"command", "set_remaining"}, {"spool", spool}, {"gross", 600}});
+    CHECK_THAT(supply.remaining(spool), WithinAbs(400, 1e-6));
+
+    // Back to the 140 g of the material, by taking its own weight away.
+    supply.run({{"command", "save_spool"}, {"id", spool}, {"spool_weight", -1}});
+    supply.run({{"command", "set_remaining"}, {"spool", spool}, {"gross", 540}});
     CHECK_THAT(supply.remaining(spool), WithinAbs(400, 1e-6));
 }
 
