@@ -196,7 +196,7 @@ TEST_CASE("A job that is reported again after its end is not charged twice", "[F
     report.file        = "part.gcode";
     report.loaded_slot = "0:0";
     const auto history = [&] { return supply.inventory.state()["history"].size(); };
-    supply.inventory.start_print(KOBRA, "part.gcode", {{"0:0", 100}}, 1000);
+    supply.inventory.start_print(KOBRA, "part.gcode", {{"0:0", 100, 33}}, 1000);
 
     SECTION("when it was finished")
     {
@@ -210,6 +210,25 @@ TEST_CASE("A job that is reported again after its end is not charged twice", "[F
         supply.idle(1300);
         CHECK(history() == 1);
         CHECK_THAT(supply.remaining(spool), WithinAbs(900, 1e-6));
+    }
+    SECTION("when it was finished long ago")
+    {
+        report.fraction    = 1;
+        report.filament_mm = 33000;
+        supply.inventory.report_print(KOBRA, report, 1100);
+        supply.idle(1130, true);
+        if (GENERATE(false, true)) { // Saved by a version that did not remember the last print
+            json saved;
+            boost::nowide::ifstream(supply.file.string()) >> saved;
+            saved.erase("ended");
+            boost::nowide::ofstream(supply.file.string()) << saved;
+        }
+        FilamentInventory reopened(supply.file.string());
+        report.fraction = GENERATE(-1., 0., 1.);
+        reopened.report_print(KOBRA, report, 50000);
+        reopened.report_print(KOBRA, PrintReport(), 50060);
+        CHECK(reopened.state()["history"].size() == 1);
+        CHECK_THAT(Supply::remaining(reopened, spool), WithinAbs(900, 1e-6));
     }
     SECTION("when the printer only seemed idle")
     {

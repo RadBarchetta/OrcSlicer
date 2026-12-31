@@ -319,6 +319,19 @@ void FilamentInventory::parse(const json& data)
         m_next_id       = std::max(m_next_id, entry.id + 1);
         m_history.push_back(std::move(entry));
     }
+    // Files of 1.3.0 test builds don't have the last prints, but the history, newest first, tells them.
+    if (!data.contains("ended"))
+        for (const UsageEntry& entry : m_history)
+            if (!entry.printer.empty()) {
+                EndedPrint last;
+                last.print.file     = entry.file;
+                last.print.fraction = last.print.reported = 1;
+                for (const UsageLine& line : entry.lines)
+                    last.print.length += line.meters * 1000;
+                last.time  = entry.time;
+                last.entry = -1;
+                m_ended.emplace(entry.printer, std::move(last));
+            }
 }
 
 json FilamentInventory::data() const
@@ -932,15 +945,19 @@ bool FilamentInventory::resume_print(const std::string& printer, const PrintRepo
                              print.key.substr(0, print.key.find(':')) == report.key.substr(0, report.key.find(':'));
     if (same_source ? print.key != report.key : !same_file(print.file, report.file))
         return false;
+    // All of a finished print is charged, and an entry that the user changed stays as it is. The printer can show such a job
+    // again at any time, such as when the app is opened the next day.
+    const bool settled = print.fraction >= FINISHED_FRACTION || last->second.entry < 0;
+    if (settled && print.length > 0 && report.filament_mm >= 0.9 * print.length)
+        return true;
     // The same file can be printed again, which shows in readings that start over.
     if (report.fraction >= 0 ? report.fraction < print.reported - 0.02 : report.filament_mm >= 0 && report.filament_mm < print.length / 2)
         return false;
-    if (report.fraction < 0 && report.filament_mm < 0 && report.filament_g < 0)
+    if (report.fraction < 0 && (settled || (report.filament_mm < 0 && report.filament_g < 0)))
         return true; // Can't tell yet
     if (report.fraction < FINISHED_FRACTION && now - last->second.time > MAX_RESUME_GAP)
         return false;
-    // All of a finished print is charged, and an entry that the user changed stays as it is.
-    if (print.fraction >= FINISHED_FRACTION || last->second.entry < 0)
+    if (settled)
         return true;
     const int entry   = last->second.entry;
     m_prints[printer] = std::move(last->second.print);
